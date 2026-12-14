@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Orbit · 本机环境管理</title>
+    <link rel="stylesheet" href="/theme.css" />
+    <script src="/ui.js" defer></script>
+  </head>
+  <body>
+    <aside>
+      <div class="brand">
+        <svg viewBox="0 0 36 36" width="35" height="35" aria-hidden="true">
+          <circle cx="18" cy="18" r="13" stroke="currentColor" stroke-width="3" fill="none" />
+          <ellipse
+            cx="18"
+            cy="18"
+            rx="19"
+            ry="6.5"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            transform="rotate(-41 18 18)"
+          />
+          <circle cx="28" cy="9" r="4" fill="#18bc9c" stroke="white" stroke-width="1.8" /></svg
+        >Orbit
+      </div>
+      <nav id="nav"></nav>
+      <div class="local">
+        <div id="browser">本机模式</div>
+        <small>本地原型 &nbsp; 0.1</small>
+      </div>
+    </aside>
+    <main>
+      <header>
+        <div>
+          <h1 id="title">工作环境</h1>
+          <p id="intro">正在读取本机配置…</p>
+        </div>
+        <div id="primary"></div>
+      </header>
+      <section id="toolbar"></section>
+      <section id="content"><p>正在连接管理端…</p></section>
+      <p id="hint"></p>
+    </main>
+    <dialog id="modal"><form id="edit" autocomplete="off"></form></dialog>
+    <div id="notice" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

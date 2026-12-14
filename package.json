@@ -1,0 +1,8 @@
+{
+  "name": "orbit-local-workspaces",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A local profile and per-environment proxy launcher for Chromium-family browsers",
+  "engines": { "node": ">=22.12" },
+  "scripts": { "start": "node server.mjs", "test": "node --test" }
+}

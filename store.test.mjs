@@ -1,0 +1,300 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { openStore } from './store.mjs';
+
+const a = 'http://127.0.0.1:7811',
+  b = 'socks5://127.0.0.1:7812';
+const profile = {
+  name: '论文',
+  group: '研究',
+  route: '',
+  urls: ['https://example.org/', 'https://example.com/?q=paper'],
+};
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'orbit-store-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const calls = [],
+    probes = [],
+    live = new Set();
+  const adapter = {
+    browser: { name: 'Mock', path: 'unused' },
+    alive: (pid) => live.has(pid),
+    check: async (endpoint) => {
+      probes.push(endpoint);
+      return { ms: 7, level: endpoint === a ? 'tcp' : 'socks5' };
+    },
+    launch: (options) => {
+      calls.push(options);
+      const child = new EventEmitter();
+      child.pid = 3000 + calls.length;
+      live.add(child.pid);
+      child.unref = () => {};
+      queueMicrotask(() => child.emit('spawn'));
+      return child;
+    },
+  };
+  const reopen = () => openStore(root, adapter);
+  return {
+    root,
+    file: join(root, 'orbit.json'),
+    adapter,
+    calls,
+    probes,
+    live,
+    reopen,
+    profileDir: (id) => join(root, 'profiles', id),
+  };
+}
+
+async function seed(store, count = 1) {
+  const { rev, routes } = await store({
+    op: 'import',
+    rev: 0,
+    rows: [{ endpoint: a }, { endpoint: b }, { endpoint: a.toUpperCase() }],
+  });
+  assert.equal(routes.length, 2);
+  return store({ op: 'save', rev, ...profile, route: routes[0].id, count });
+}
+
+test('Profile copies keep settings and never inherit running state or browser data', async (t) => {
+  const f = fixture(t),
+    store = f.reopen();
+  const s = await seed(store);
+  const first = s.profiles[0];
+  const started = await store({ op: 'start', rev: s.rev, ids: [first.id] });
+  writeFileSync(join(f.calls[0].dir, 'local-marker'), 'fixture');
+  const copies = await store({
+    op: 'save',
+    rev: started.rev,
+    name: '副本',
+    urls: first.urls,
+    group: first.group,
+    route: first.route,
+    count: 2,
+  });
+  assert.equal(new Set(copies.profiles.map((item) => item.id)).size, 3);
+  assert.deepEqual(
+    copies.profiles.map((item) => item.running),
+    [true, false, false],
+  );
+  for (const p of copies.profiles.slice(1)) {
+    assert.equal(p.route, first.route);
+    assert.deepEqual(p.urls, first.urls);
+    assert.equal(p.last, undefined);
+  }
+  const copy = copies.profiles[1];
+  const open = await store({ op: 'start', rev: copies.rev, ids: [copy.id] });
+  assert.equal(f.calls[1].dir, f.profileDir(copy.id));
+  assert.ok(!existsSync(join(f.calls[1].dir, 'local-marker')));
+  const restored = await f.reopen()({ op: 'state' });
+  assert.equal(restored.rev, open.rev);
+  assert.deepEqual(restored.profiles, open.profiles);
+  assert.deepEqual(restored.routes, open.routes);
+  assert.ok(restored.profiles.every((p) => !('pid' in p)));
+});
+
+test('Changing routes preserves the same profile directory and does not change other profiles', async (t) => {
+  const f = fixture(t),
+    store = f.reopen(),
+    s = await seed(store, 2);
+  const ids = [s.profiles[0].id],
+    route = s.routes[1].id;
+  const started = await store({ op: 'start', rev: s.rev, ids });
+  f.live.clear();
+  const changed = await store({ op: 'bind', rev: started.rev, route, ids });
+  assert.equal(changed.profiles[1].route, s.routes[0].id);
+  const again = await store({ op: 'start', rev: changed.rev, ids });
+  f.live.clear();
+  const system = await store({ op: 'bind', rev: again.rev, route: '', ids });
+  await store({ op: 'start', rev: system.rev, ids });
+  assert.deepEqual(f.probes, [a, b]);
+  assert.deepEqual(
+    f.calls.map((c) => c.endpoint),
+    [a, b, null],
+  );
+  assert.ok(f.calls.every((c) => c.dir === f.profileDir(ids[0])));
+});
+
+test('Concurrent launch and mutation use one revision and cannot start a second process', async (t) => {
+  const f = fixture(t),
+    gate = Promise.withResolvers(),
+    begun = Promise.withResolvers();
+  f.adapter.check = async () => {
+    begun.resolve();
+    await gate.promise;
+  };
+  const store = f.reopen(),
+    s = await seed(store);
+  const req = { op: 'start', rev: s.rev, ids: [s.profiles[0].id] };
+  const first = store(req);
+  await begun.promise;
+  const racing = Promise.allSettled([store(req), store({ ...req, op: 'bind', route: '' })]);
+  gate.resolve();
+  const started = await first;
+  for (const item of await racing) {
+    assert.equal(item.status, 'rejected');
+    assert.match(item.reason.message, /刷新|更新/);
+  }
+  for (const op of ['start', 'bind', 'archive']) {
+    await assert.rejects(store({ ...req, op, rev: started.rev, route: '' }), /关闭/);
+  }
+  await assert.rejects(store({ op: 'save', ...profile, rev: started.rev, id: req.ids[0] }), /关闭/);
+  assert.equal(f.calls.length, 1);
+  assert.equal((await store({ op: 'state' })).profiles[0].route, s.routes[0].id);
+});
+
+test('Failed preflight never launches or switches to the system network. Queue recovers', async (t) => {
+  const f = fixture(t);
+  let failed = true;
+  f.adapter.check = async (endpoint) => {
+    assert.equal(endpoint, a);
+    if (failed) throw new Error('代理握手超时');
+    return { ms: 5, level: 'tcp' };
+  };
+  const store = f.reopen(),
+    s = await seed(store);
+  const req = { op: 'start', rev: s.rev, ids: [s.profiles[0].id] };
+  const previous = readFileSync(f.file);
+  await assert.rejects(store(req), /超时/);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(readFileSync(f.file), previous);
+  failed = false;
+  const checked = await store({ op: 'check', rev: s.rev, id: s.routes[0].id });
+  assert.equal(checked.probe.level, 'tcp');
+  assert.equal(checked.rev, s.rev);
+  await store(req);
+  assert.equal(f.calls[0].endpoint, a);
+});
+
+test('Spawn errors never persist a running profile or bump its revision', async (t) => {
+  const f = fixture(t);
+  f.adapter.launch = () => {
+    const child = new EventEmitter();
+    queueMicrotask(() => child.emit('error', new Error('spawn failed')));
+    return child;
+  };
+  const store = f.reopen(),
+    s = await seed(store);
+  await assert.rejects(store({ op: 'start', ids: [s.profiles[0].id], rev: s.rev }), /启动/);
+  const after = await store({ op: 'state' });
+  assert.equal(after.rev, s.rev);
+  assert.deepEqual(after.profiles, s.profiles);
+});
+
+test('Archived and active profiles protect their routes. Removing a route requires explicit reassignment', async (t) => {
+  const f = fixture(t),
+    store = f.reopen(),
+    s = await seed(store, 2);
+  const ids = s.profiles.map((p) => p.id),
+    id = s.routes[0].id;
+  const drop = (rev) => store({ op: 'dropRoute', rev, id });
+  await assert.rejects(drop(s.rev), /环境/);
+  const archived = await store({ op: 'archive', ids, rev: s.rev });
+  await assert.rejects(drop(archived.rev), /环境/);
+  for (const op of ['start', 'bind', 'archive']) {
+    await assert.rejects(store({ op, ids: ids.slice(0, 1), rev: archived.rev, route: '' }), /归档/);
+  }
+  const active = await store({ op: 'restore', ids, rev: archived.rev });
+  assert.deepEqual(active.profiles, s.profiles);
+  const changed = await store({ op: 'bind', ids, rev: active.rev, route: s.routes[1].id });
+  const deleted = await drop(changed.rev);
+  assert.deepEqual(deleted.routes, [s.routes[1]]);
+  await assert.rejects(store({ op: 'bind', ids, rev: deleted.rev, route: id }), /线路/);
+  assert.equal(f.calls.length, 0);
+});
+
+test('Invalid imports, unknown IDs and URL injection attempts leave memory and disk untouched', async (t) => {
+  const f = fixture(t),
+    store = f.reopen(),
+    s = await seed(store);
+  const before = await store({ op: 'state' }),
+    fileBefore = readFileSync(f.file);
+  const save = { op: 'save', ...profile };
+  for (const payload of [
+    { op: 'import', rows: [{ endpoint: 'http://127.0.0.1:8080' }, { endpoint: 'http://u:p@host:80' }] },
+    { op: 'bind', ids: [s.profiles[0].id, 'nonexistent'], route: '' },
+    { ...save, count: 31 },
+    { ...save, route: 'missing' },
+    { ...save, name: '   ' },
+    ...[
+      '--user-data-dir=/tmp/other',
+      '--proxy-server=direct://',
+      'https://a/\n--new-window',
+      'file:///etc/hosts',
+      'javascript:alert(1)',
+      'https://user:pass@example.org/',
+    ].map((url) => ({ ...save, urls: [...profile.urls, url] })),
+  ]) {
+    await assert.rejects(store({ ...payload, rev: s.rev }));
+    assert.deepEqual(await store({ op: 'state' }), before);
+    assert.deepEqual(readFileSync(f.file), fileBefore);
+  }
+});
+
+test('Damaged file cannot redirect a profile outside its root or replace a missing route with system mode', async (t) => {
+  const f = fixture(t);
+  await seed(f.reopen());
+  const raw = JSON.parse(readFileSync(f.file, 'utf8'));
+  raw.routes = [];
+  writeFileSync(f.file, JSON.stringify(raw));
+  await assert.rejects(
+    async () => f.reopen()({ op: 'start', rev: raw.rev, ids: [raw.profiles[0].id] }),
+    /线路/,
+  );
+  assert.equal(f.calls.length, 0);
+  raw.profiles[0].id = '../escape';
+  const broken = JSON.stringify(raw);
+  writeFileSync(f.file, broken);
+  assert.throws(() => f.reopen());
+  assert.equal(readFileSync(f.file, 'utf8'), broken);
+});
+
+test('State snapshots cannot change the next launch or the configured route', async (t) => {
+  const f = fixture(t),
+    store = f.reopen(),
+    s = await seed(store);
+  s.routes[0].endpoint = 'http://127.0.0.1:9000';
+  s.profiles[0].urls[0] = 'https://mutated.invalid/';
+  await store({ op: 'start', rev: s.rev, ids: [s.profiles[0].id] });
+  assert.equal(f.calls[0].endpoint, a);
+  assert.deepEqual(f.calls[0].urls, profile.urls);
+});
+
+test('Batch names leave room for suffixes so every profile remains editable', async (t) => {
+  const f = fixture(t),
+    store = f.reopen();
+  const req = { op: 'save', ...profile, count: 2, rev: 0 };
+  await assert.rejects(store({ ...req, name: '长'.repeat(46) }));
+  const s = await store({ ...req, name: '长'.repeat(45) });
+  const item = s.profiles[0];
+  assert.equal(item.name.length, 48);
+  const edited = await store({ op: 'save', ...item, group: '新分组', rev: s.rev });
+  assert.equal(edited.profiles[0].group, '新分组');
+  assert.equal(edited.profiles[1].group, profile.group);
+});
+
+test('Independent read-only probes run together and do not report results for an old revision', async (t) => {
+  const f = fixture(t);
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  let total = 0;
+  f.adapter.check = async () => {
+    total++;
+    await gate;
+    return { ms: 1, level: 'tcp' };
+  };
+  const store = f.reopen();
+  const s = await seed(store);
+  const pending = s.routes.map((r) => store({ op: 'check', id: r.id, rev: s.rev }));
+  assert.equal(total, 2);
+  await store({ op: 'save', rev: s.rev, ...profile });
+  release();
+  for (const promise of pending) await assert.rejects(promise, /配置已变动/);
+});
