@@ -298,3 +298,43 @@ test('Independent read-only probes run together and do not report results for an
   release();
   for (const promise of pending) await assert.rejects(promise, /配置已变动/);
 });
+
+test('Batches limit concurrency, retain request order, checkpoint successes and isolate an unavailable route', async (t) => {
+  const f = fixture(t);
+  let current = 0,
+    high = 0;
+  f.adapter.check = async (endpoint) => {
+    high = Math.max(high, ++current);
+    await new Promise((resolve) => setImmediate(resolve));
+    current--;
+    if (endpoint === b) throw Error('离线');
+  };
+  const store = f.reopen(),
+    s = await seed(store, 8);
+  const ids = s.profiles.map((p) => p.id).reverse();
+  const bound = await store({ op: 'bind', rev: s.rev, ids: [ids[3]], route: s.routes[1].id });
+  const response = await store({ op: 'startMany', ids, rev: bound.rev });
+  assert.equal(high, 3);
+  assert.equal(response.rev, bound.rev + 3);
+  assert.equal(f.calls.length, 7);
+  assert.equal(response.results[3].ok, false);
+  assert.equal(response.results[3].message, '离线');
+  assert.deepEqual(
+    response.results.map((r) => r.id),
+    ids,
+  );
+  assert.equal(response.profiles.filter((p) => p.running).length, 7);
+  assert.equal((await f.reopen()({ op: 'state' })).profiles.filter((p) => p.running).length, 7);
+  assert.ok(f.calls.every((c) => c.endpoint === a));
+});
+
+test('Batch prevalidation rejects duplicates, missing profiles and over-capacity requests before any launch', async (t) => {
+  const f = fixture(t),
+    store = f.reopen(),
+    s = await seed(store, 11);
+  const all = s.profiles.map((p) => p.id);
+  for (const ids of [[], all, [all[0], all[0]], [all[1], 'missing']]) {
+    await assert.rejects(store({ op: 'startMany', ids, rev: s.rev }));
+  }
+  assert.equal(f.calls.length, 0);
+});

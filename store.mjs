@@ -95,10 +95,71 @@ export function openStore(base, adapter = {}) {
   function sameVersion(rev) {
     if (rev !== data.rev) fail('另一窗口刚更新了配置，请刷新后重试');
   }
+  async function launchOne(p) {
+    if (isRunning(p)) fail('请先关闭该环境，避免重复启动');
+    if (p.archived) fail('归档环境请先恢复');
+    const endpoint = p.route === '' ? null : routeFor(p.route).endpoint;
+    if (endpoint) await test(endpoint);
+    const dir = join(root, 'profiles', p.id);
+    privateDir(dir);
+    const child = spawn({ browser, dir, urls: p.urls, endpoint });
+    try {
+      await waitForBrowserStart(child);
+    } catch (error) {
+      fail(error.message.includes('浏览器') ? error.message : '无法启动浏览器，请检查浏览器路径和权限');
+    }
+    child.unref();
+    p.pid = child.pid;
+    p.last = Date.now();
+  }
+  // The mutation queue owns the entire batch. Each wave has a separate durable checkpoint.
+  async function startBatch(args, single) {
+    idOnly(args);
+    if (single && args.ids.length !== 1) fail('请使用批量启动');
+    if (args.ids.length > 10) fail('一次最多启动 10 个环境');
+    if (!browser) fail('未检测到浏览器，请设置 ORBIT_BROWSER');
+    if (Buffer.byteLength(JSON.stringify(data)) > MAX_CONFIG - 4096)
+      fail('配置接近容量上限，请先精简配置再启动');
+    privateDir(join(root, 'profiles'));
+    const results = [];
+    for (let i = 0; i < args.ids.length; i += 3) {
+      const next = structuredClone(data);
+      const wave = args.ids.slice(i, i + 3).map((id) => next.profiles.find((p) => p.id === id));
+      const replies = await Promise.all(
+        wave.map(async (p) => {
+          try {
+            await launchOne(p);
+            return { id: p.id, ok: true, message: '已请求启动' };
+          } catch (e) {
+            if (single) throw e;
+            return { id: p.id, ok: false, message: e.code ? '请检查浏览器和目录权限' : e.message };
+          }
+        }),
+      );
+      results.push(...replies);
+      const successful = replies.filter((r) => r.ok);
+      if (!successful.length) continue;
+      try {
+        commit(next, '已启动 ' + successful.length + ' 个工作环境');
+      } catch {
+        // A child is an external side effect. Keep its guard even when persistence fails.
+        for (const item of successful) {
+          const p = wave.find((p) => p.id === item.id);
+          Object.assign(
+            data.profiles.find((old) => old.id === p.id),
+            { pid: p.pid, last: p.last },
+          );
+        }
+        fail('浏览器已启动，但进程状态保存失败。后续启动已停止，请检查磁盘并手动确认已开窗口');
+      }
+    }
+    return { ...view(), results, message: '已发出 ' + results.filter((r) => r.ok).length + ' 个启动请求' };
+  }
   let activeChecks = 0;
   async function execute({ op, rev, ...args }) {
     if (op === 'state') return view();
     sameVersion(rev);
+    if (op === 'start' || op === 'startMany') return startBatch(args, op === 'start');
     if (op === 'exportConfig') return { backup: exportConfig(data) };
     if (op === 'check' || op === 'verify') {
       if (activeChecks >= 8) fail('正在检查的线路较多，请稍后再试');
@@ -146,7 +207,6 @@ export function openStore(base, adapter = {}) {
     }
     const next = structuredClone(data);
     let message = '',
-      event = '',
       nextBrowser = browser;
     if (op === 'previewConfig' || op === 'importConfig') {
       const { added, summary } = planImport(data, args.backup, root);
@@ -237,35 +297,13 @@ export function openStore(base, adapter = {}) {
           });
       }
       message = args.id ? '已更新环境' : '已创建 ' + (args.count || 1) + ' 个独立环境';
-    } else if (['bind', 'archive', 'restore', 'start'].includes(op)) {
+    } else if (['bind', 'archive', 'restore'].includes(op)) {
       idOnly(args);
       const ids = new Set(args.ids);
       const list = next.profiles.filter((p) => ids.has(p.id));
       if (list.some(isRunning)) fail('请先在浏览器中关闭所选环境的所有窗口，再等待进程退出');
       if (list.some((p) => p.archived !== (op === 'restore'))) fail('环境已归档或已恢复，请刷新后重试');
-      if (op === 'start') {
-        if (list.length !== 1) fail('请依次启动');
-        if (!browser) fail('未检测到浏览器，请设置 ORBIT_BROWSER');
-        const p = list[0];
-        const endpoint = p.route === '' ? null : routeFor(p.route).endpoint;
-        if (endpoint) await test(endpoint);
-        privateDir(join(root, 'profiles'));
-        const dir = join(root, 'profiles', p.id);
-        privateDir(dir);
-        if (Buffer.byteLength(JSON.stringify(next)) > MAX_CONFIG - 512)
-          fail('配置接近容量上限，请先精简配置再启动');
-        const child = spawn({ browser, dir, urls: p.urls, endpoint });
-        try {
-          await waitForBrowserStart(child);
-        } catch (error) {
-          fail(error.message.includes('浏览器') ? error.message : '无法启动浏览器，请检查浏览器路径和权限');
-        }
-        child.unref();
-        p.pid = child.pid;
-        p.last = Date.now();
-        message = '已请求启动 ' + p.name;
-        event = '已启动一个工作环境';
-      } else if (op === 'bind') {
+      if (op === 'bind') {
         const route = args.route === '' ? '' : routeFor(args.route).id;
         list.forEach((p) => (p.route = route));
         message = '已更新 ' + list.length + ' 个环境的网络';
@@ -274,20 +312,7 @@ export function openStore(base, adapter = {}) {
         message = op === 'archive' ? '已归档，浏览器数据保留在本机' : '已恢复环境';
       }
     } else fail('未知操作');
-    try {
-      commit(next, event || message);
-    } catch (error) {
-      // Keep the process guard in memory when the OS succeeds but the disk write fails.
-      if (op === 'start') {
-        const launched = next.profiles.find((p) => p.id === args.ids[0]);
-        Object.assign(
-          data.profiles.find((p) => p.id === launched.id),
-          { pid: launched.pid, last: launched.last },
-        );
-        fail('浏览器已启动，但进程状态保存失败。请先关闭该窗口并检查磁盘空间');
-      }
-      throw error;
-    }
+    commit(next, message);
     browser = nextBrowser;
     return { ...view(), message };
   }

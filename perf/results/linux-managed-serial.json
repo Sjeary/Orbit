@@ -1,0 +1,470 @@
+{
+  "schema": 1,
+  "environment": {
+    "os": "Linux",
+    "kernel": "6.18.64",
+    "arch": "x86_64",
+    "headless": true,
+    "node": "v24.24.0",
+    "chromium": "133.0.6943.0",
+    "python": "3.12.16",
+    "logical_cpus": 9,
+    "total_memory_mib": 9967
+  },
+  "sha256": {
+    "server.mjs": "d0c53868246d6fc9b7e5b183b9cec837878e0d2fc16f068a66212ba0a048cc68",
+    "store.mjs": "1eceef77d23e414b5f79a32edec55554e91c54c894720bd87a68cfc2610afea0",
+    "runtime.mjs": "c70b073f45b14528fbc52c8f281dcb685a54712dd602177bfaa9c529607fcccc",
+    "lifecycle.mjs": "3c3744221f50172df4abd357e50866d71e4de10e73bf1c167bc153868b7b70d0",
+    "config.mjs": "0a43e09d075149c8c2a5515a307a54ef5ec9ab44b412fca73012576797e38a87",
+    "verify.mjs": "b34cc7c1174546714f606851db4f6be5ca9d381910c1a4d403cdd20ccdbadddf"
+  },
+  "rounds": 3,
+  "launch": "sequential",
+  "groups": {
+    "1": {
+      "runs": [
+        {
+          "all_response_ms": 756.76,
+          "last_get_ms": 70.42,
+          "last_ack_ms": 97.63,
+          "profiles": [
+            {
+              "offset_ms": 0.0,
+              "response_ms": 756.76,
+              "get_ms": 70.42,
+              "ack_ms": 97.63
+            }
+          ]
+        },
+        {
+          "all_response_ms": 758.45,
+          "last_get_ms": 53.38,
+          "last_ack_ms": 82.08,
+          "profiles": [
+            {
+              "offset_ms": 0.0,
+              "response_ms": 758.45,
+              "get_ms": 53.38,
+              "ack_ms": 82.08
+            }
+          ]
+        },
+        {
+          "all_response_ms": 757.2,
+          "last_get_ms": 60.04,
+          "last_ack_ms": 82.82,
+          "profiles": [
+            {
+              "offset_ms": 0.0,
+              "response_ms": 757.2,
+              "get_ms": 60.04,
+              "ack_ms": 82.82
+            }
+          ]
+        }
+      ],
+      "median_ms": {
+        "all_response_ms": 757.2,
+        "last_get_ms": 60.04,
+        "last_ack_ms": 82.82
+      }
+    },
+    "2": {
+      "runs": [
+        {
+          "all_response_ms": 1522.13,
+          "last_get_ms": 850.38,
+          "last_ack_ms": 882.8,
+          "profiles": [
+            {
+              "offset_ms": 0.0,
+              "response_ms": 756.16,
+              "get_ms": 54.62,
+              "ack_ms": 80.91
+            },
+            {
+              "offset_ms": 756.23,
+              "response_ms": 765.9,
+              "get_ms": 94.15,
+              "ack_ms": 126.57
+            }
+          ]
+        },
+        {
+          "all_response_ms": 1520.54,
+          "last_get_ms": 819.8,
+          "last_ack_ms": 843.9,
+          "profiles": [
+            {
+              "offset_ms": 0.0,
+              "response_ms": 762.0,
+              "get_ms": 44.98,
+              "ack_ms": 77.09
+            },
+            {
+              "offset_ms": 762.95,
+              "response_ms": 757.59,
+              "get_ms": 56.85,
+              "ack_ms": 80.96
+            }
+          ]
+        },
+        {
+          "all_response_ms": 1522.05,
+          "last_get_ms": 806.97,
+          "last_ack_ms": 824.58,
+          "profiles": [
+            {
+              "offset_ms": 0.0,
+              "response_ms": 755.88,
+              "get_ms": 47.28,
+              "ack_ms": 69.9
+            },
+            {
+              "offset_ms": 755.95,
+              "response_ms": 766.1,
+              "get_ms": 51.02,
+              "ack_ms": 68.63
+            }
+          ]
+        }
+      ],
+      "median_ms": {
+        "all_response_ms": 1522.05,
+        "last_get_ms": 819.8,
+        "last_ack_ms": 843.9
+      }
+    },
+    "5": {
+      "runs": [
+        {
+          "all_response_ms": 3811.75,
+          "last_get_ms": 3167.88,
+          "last_ack_ms": 3194.81,
+          "profiles": [
+            {
+              "offset_ms": 0.0,
+              "response_ms": 755.79,
+              "get_ms": 56.13,
+              "ack_ms": 86.91
+            },
+            {
+              "offset_ms": 755.87,
+              "response_ms": 769.24,
+              "get_ms": 67.28,
+              "ack_ms": 87.34
+            },
+            {
+              "offset_ms": 1525.96,
+              "response_ms": 759.28,
+              "get_ms": 100.56,
+              "ack_ms": 132.19
+            },
+            {
+              "offset_ms": 2285.33,
+              "response_ms": 755.92,
+              "get_ms": 93.87,
+              "ack_ms": 128.72
+            },
+            {
+              "offset_ms": 3041.33,
+              "response_ms": 770.41,
+              "get_ms": 126.55,
+              "ack_ms": 153.47
+            }
+          ]
+        },
+        {
+          "all_response_ms": 3821.68,
+          "last_get_ms": 3120.75,
+          "last_ack_ms": 3143.6,
+          "profiles": [
+            {
+              "offset_ms": 0.0,
+              "response_ms": 786.94,
+              "get_ms": 55.49,
+              "ack_ms": 74.83
+            },
+            {
+              "offset_ms": 787.84,
+              "response_ms": 761.7,
+              "get_ms": 62.11,
+              "ack_ms": 97.6
+            },
+            {
+              "offset_ms": 1549.63,
+              "response_ms": 755.12,
+              "get_ms": 65.2,
+              "ack_ms": 91.32
+            },
+            {
+              "offset_ms": 2304.83,
+              "response_ms": 760.9,
+              "get_ms": 56.17,
+              "ack_ms": 85.31
+            },
+            {
+              "offset_ms": 3066.09,
+              "response_ms": 755.58,
+              "get_ms": 54.65,
+              "ack_ms": 77.5
+            }
+          ]
+        },
+        {
+          "all_response_ms": 3911.61,
+          "last_get_ms": 3209.13,
+          "last_ack_ms": 3246.82,
+          "profiles": [
+            {
+              "offset_ms": 0.0,
+              "response_ms": 757.05,
+              "get_ms": 56.21,
+              "ack_ms": 89.8
+            },
+            {
+              "offset_ms": 757.13,
+              "response_ms": 805.85,
+              "get_ms": 46.83,
+              "ack_ms": 66.94
+            },
+            {
+              "offset_ms": 1564.31,
+              "response_ms": 831.57,
+              "get_ms": 136.29,
+              "ack_ms": 171.09
+            },
+            {
+              "offset_ms": 2395.96,
+              "response_ms": 755.35,
+              "get_ms": 53.15,
+              "ack_ms": 83.27
+            },
+            {
+              "offset_ms": 3151.42,
+              "response_ms": 760.19,
+              "get_ms": 57.71,
+              "ack_ms": 95.4
+            }
+          ]
+        }
+      ],
+      "median_ms": {
+        "all_response_ms": 3821.68,
+        "last_get_ms": 3167.88,
+        "last_ack_ms": 3194.81
+      }
+    },
+    "10": {
+      "runs": [
+        {
+          "all_response_ms": 7558.72,
+          "last_get_ms": 6922.08,
+          "last_ack_ms": 6958.79,
+          "profiles": [
+            {
+              "offset_ms": 0.0,
+              "response_ms": 760.3,
+              "get_ms": 51.78,
+              "ack_ms": 69.85
+            },
+            {
+              "offset_ms": 760.39,
+              "response_ms": 753.5,
+              "get_ms": 56.97,
+              "ack_ms": 72.97
+            },
+            {
+              "offset_ms": 1514.0,
+              "response_ms": 757.3,
+              "get_ms": 184.48,
+              "ack_ms": 217.44
+            },
+            {
+              "offset_ms": 2272.87,
+              "response_ms": 754.97,
+              "get_ms": 68.31,
+              "ack_ms": 102.78
+            },
+            {
+              "offset_ms": 3027.96,
+              "response_ms": 756.3,
+              "get_ms": 72.24,
+              "ack_ms": 98.53
+            },
+            {
+              "offset_ms": 3784.44,
+              "response_ms": 754.53,
+              "get_ms": 105.71,
+              "ack_ms": 141.0
+            },
+            {
+              "offset_ms": 4539.06,
+              "response_ms": 755.0,
+              "get_ms": 113.63,
+              "ack_ms": 142.4
+            },
+            {
+              "offset_ms": 5294.17,
+              "response_ms": 754.09,
+              "get_ms": 125.99,
+              "ack_ms": 155.95
+            },
+            {
+              "offset_ms": 6048.41,
+              "response_ms": 755.86,
+              "get_ms": 107.97,
+              "ack_ms": 140.57
+            },
+            {
+              "offset_ms": 6804.44,
+              "response_ms": 754.28,
+              "get_ms": 117.64,
+              "ack_ms": 154.35
+            }
+          ]
+        },
+        {
+          "all_response_ms": 7563.0,
+          "last_get_ms": 6906.02,
+          "last_ack_ms": 6956.74,
+          "profiles": [
+            {
+              "offset_ms": 0.0,
+              "response_ms": 757.44,
+              "get_ms": 49.71,
+              "ack_ms": 81.26
+            },
+            {
+              "offset_ms": 757.54,
+              "response_ms": 756.06,
+              "get_ms": 55.34,
+              "ack_ms": 201.27
+            },
+            {
+              "offset_ms": 1513.69,
+              "response_ms": 755.03,
+              "get_ms": 53.99,
+              "ack_ms": 84.37
+            },
+            {
+              "offset_ms": 2268.82,
+              "response_ms": 762.01,
+              "get_ms": 50.56,
+              "ack_ms": 86.45
+            },
+            {
+              "offset_ms": 3031.18,
+              "response_ms": 757.16,
+              "get_ms": 85.52,
+              "ack_ms": 117.06
+            },
+            {
+              "offset_ms": 3788.48,
+              "response_ms": 754.62,
+              "get_ms": 73.76,
+              "ack_ms": 115.01
+            },
+            {
+              "offset_ms": 4543.2,
+              "response_ms": 755.48,
+              "get_ms": 54.85,
+              "ack_ms": 88.19
+            },
+            {
+              "offset_ms": 5298.81,
+              "response_ms": 754.49,
+              "get_ms": 67.32,
+              "ack_ms": 108.36
+            },
+            {
+              "offset_ms": 6053.46,
+              "response_ms": 755.64,
+              "get_ms": 118.63,
+              "ack_ms": 152.21
+            },
+            {
+              "offset_ms": 6809.2,
+              "response_ms": 753.79,
+              "get_ms": 96.82,
+              "ack_ms": 147.53
+            }
+          ]
+        },
+        {
+          "all_response_ms": 7564.4,
+          "last_get_ms": 6894.93,
+          "last_ack_ms": 6919.43,
+          "profiles": [
+            {
+              "offset_ms": 0.0,
+              "response_ms": 756.83,
+              "get_ms": 46.41,
+              "ack_ms": 77.15
+            },
+            {
+              "offset_ms": 756.96,
+              "response_ms": 754.35,
+              "get_ms": 46.91,
+              "ack_ms": 72.06
+            },
+            {
+              "offset_ms": 1511.53,
+              "response_ms": 757.38,
+              "get_ms": 49.16,
+              "ack_ms": 145.14
+            },
+            {
+              "offset_ms": 2269.27,
+              "response_ms": 754.89,
+              "get_ms": 50.59,
+              "ack_ms": 80.83
+            },
+            {
+              "offset_ms": 3024.3,
+              "response_ms": 761.85,
+              "get_ms": 74.26,
+              "ack_ms": 112.87
+            },
+            {
+              "offset_ms": 3786.43,
+              "response_ms": 754.92,
+              "get_ms": 74.62,
+              "ack_ms": 89.54
+            },
+            {
+              "offset_ms": 4541.45,
+              "response_ms": 754.23,
+              "get_ms": 62.09,
+              "ack_ms": 81.82
+            },
+            {
+              "offset_ms": 5295.84,
+              "response_ms": 757.62,
+              "get_ms": 53.57,
+              "ack_ms": 88.34
+            },
+            {
+              "offset_ms": 6053.76,
+              "response_ms": 757.3,
+              "get_ms": 103.94,
+              "ack_ms": 125.05
+            },
+            {
+              "offset_ms": 6811.17,
+              "response_ms": 753.23,
+              "get_ms": 83.76,
+              "ack_ms": 108.26
+            }
+          ]
+        }
+      ],
+      "median_ms": {
+        "all_response_ms": 7563.0,
+        "last_get_ms": 6906.02,
+        "last_ack_ms": 6956.74
+      }
+    }
+  }
+}

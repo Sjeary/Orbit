@@ -587,15 +587,12 @@ async function change(op, args = {}) {
 async function start(ids) {
   const failed = [];
   let count = 0;
-  for (const id of ids) {
-    const name = profiles.get(id)?.name || '未知环境';
-    progress('正在启动 ' + (count + failed.length + 1) + ' / ' + ids.length + ' · ' + name);
-    try {
-      await send('start', { ids: [id] });
-      count++;
-    } catch (e) {
-      failed.push(name + ' · ' + errorMessage(e));
-    }
+  if (!ids.length) throw Error('请选择已停止的环境');
+  progress(ids.length === 1 ? '正在启动所选环境' : '正在启动 ' + ids.length + ' 个环境，每批最多 3 个');
+  const r = await send(ids.length > 1 ? 'startMany' : 'start', { ids });
+  for (const item of r.results) {
+    if (item.ok) count++;
+    else failed.push((profiles.get(item.id)?.name || '未知环境') + ' · ' + item.message);
   }
   picked.clear();
   draw();
@@ -735,7 +732,7 @@ async function action(op, id) {
       if (list.length > 10) throw Error('单次最多启动 10 个环境，请分批选择');
       return dialog(
         '批量启动',
-        `<p>即将依次启动 ${list.length} 个浏览器环境。单个环境检查失败时，其余环境仍会继续启动。</p>`,
+        `<p>即将分批启动 ${list.length} 个浏览器环境，每批最多 3 个。单个环境检查失败时，其余环境仍会继续启动。</p>`,
         '确认启动',
         async () => {
           $('modal').close();
