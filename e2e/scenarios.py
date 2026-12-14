@@ -1,0 +1,320 @@
+"""UI workflows. Mutations must originate in the page, not direct API calls."""
+
+import json
+
+from playwright.sync_api import expect
+
+ONLINE = "http://127.0.0.1:16001"
+OFFLINE = "socks5://127.0.0.1:16002"
+
+
+class Workflows:
+    def __init__(self, page, home, output, report):
+        self.page = page
+        self.home = home
+        self.output = output
+        self.report = report
+        self.rows = page.locator("tbody tr")
+        self.modal = page.locator("#modal")
+        self.confirm = self.modal.locator('button[type="submit"]')
+
+    def passed(self, step):
+        self.report["steps"].append(step)
+        print(f"PASS: {step}", flush=True)
+
+    def clicks(self, op):
+        """Read simulated actions to confirm *which* profile was actually launched."""
+        log = self.home / "fixture.jsonl"
+        lines = log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+        return [entry for line in lines if (entry := json.loads(line))["op"] == op]
+
+    def nav(self, section):
+        self.page.locator(f'#nav [data-id="{section}"]').click()
+
+    def op(self, action, parent=None):
+        return (parent or self.page).locator(f'[data-op="{action}"]')
+
+    def row(self, label):
+        return self.rows.filter(has=self.page.get_by_text(label, exact=True))
+
+    def exchange(self, operation):
+        return self.page.expect_response(
+            lambda r: r.request.method == "POST"
+            and r.url.endswith("/api")
+            and r.request.post_data_json["op"] == operation
+        )
+
+    def submit(self, operation):
+        """Wait on the exact operation to avoid races with background refresh."""
+        with self.exchange(operation) as result:
+            self.confirm.click()
+        assert result.value.ok, f"{operation} returned {result.value.status}"
+        expect(self.modal).not_to_be_visible()
+        return result.value.json()
+
+    def snap(self, name):
+        self.page.screenshot(path=self.output / (name + ".png"), animations="disabled")
+
+    def start(self):
+        self.op("new").click()
+        self.modal.locator('[name="name"]').fill("项目")
+        self.modal.locator('[name="group"]').fill("工程")
+        self.modal.locator('[name="count"]').fill("2")
+        self.modal.locator('[name="urls"]').fill("https://workspace.test/")
+        state = self.submit("save")
+        expect(self.rows).to_have_count(2)
+        self.profiles = {p["name"]: p["id"] for p in state["profiles"]}
+        assert len(set(self.profiles.values())) == 2
+        self.page.reload()
+        expect(self.row("项目 02")).to_be_visible()
+        self.passed("create two distinct profiles and reload")
+
+    def routes(self):
+        self.nav("proxy")
+        self.op("import", self.page.locator("#primary")).click()
+        rows = self.modal.locator('[name="rows"]')
+        rows.fill(f"invalidated {ONLINE}\ninvalid socks5://broken")
+        self.confirm.click()
+        expect(self.modal.locator("#warning")).to_contain_text("2")
+        rows.fill(f"本机线路 {ONLINE}\n故障线路 {OFFLINE}\n重复 {ONLINE}")
+        state = self.submit("import")
+        expect(self.rows).to_have_count(2)
+        self.routes_by_name = {r["name"]: r["id"] for r in state["routes"]}
+        assert set(self.routes_by_name) == {"本机线路", "故障线路"}
+        self.op("checkAll").click()
+        expect(self.row("本机线路")).to_contain_text("TCP")
+        expect(self.row("故障线路")).to_contain_text("模拟线路离线")
+        assert not self.clicks("verify")
+        self.snap("proxies")
+        self.passed("invalid import rollback, endpoint deduplication and isolated checks")
+
+    def bind_and_start(self):
+        self.nav("env")
+        for profile, route in (("项目 01", "本机线路"), ("项目 02", "模拟故障")):
+            self.row(profile).locator(".rowbox").check()
+            self.op("bind", self.page.locator("#batch")).click()
+            self.modal.locator('[name="route"]').select_option(value=self.routes_by_name[route])
+            state = self.submit("bind")
+            assert any(
+                p["id"] == self.profiles[profile] and p["route"] == self.routes_by_name[route]
+                for p in state["profiles"]
+            )
+        self.nav("proxy")
+        expect(self.op("drop", self.row("本机线路"))).to_be_disabled()
+        self.nav("env")
+        self.page.locator("#all").check()
+        self.op("start", self.page.locator("#batch")).click()
+        self.confirm.click()
+        expect(self.modal).to_contain_text("模拟线路离线")
+        self.op("cancel", self.modal).first.click()
+        expect(self.row("项目 01")).to_contain_text("运行中")
+        expect(self.op("start", self.row("项目 02"))).to_be_enabled()
+        assert self.clicks("launch") == [
+            {"op": "launch", "profile": self.profiles["项目 01"], "proxy": "--proxy-server=" + ONLINE}
+        ]
+        self.passed("route binding, deletion guard and partial launch without network fallback")
+
+    def copies_and_groups(self):
+        self.nav("templates")
+        self.op("template", self.page.locator(".card").filter(has_text="论文阅读")).click()
+        self.modal.locator('[name="name"]').fill("文献阅读")
+        self.modal.locator('[name="group"]').fill("科研")
+        self.submit("save")
+        expect(self.rows).to_have_count(3)
+        self.page.locator("#group").select_option(value="工程")
+        expect(self.rows).to_have_count(2)
+        self.op("copy", self.row("项目 01")).click()
+        self.modal.locator('[name="name"]').fill("项目副本")
+        state = self.submit("save")
+        copy = next(p for p in state["profiles"] if p["name"] == "项目副本")
+        assert copy["id"] not in self.profiles.values() and not copy["running"]
+        assert copy["route"] == self.routes_by_name["本机线路"]
+        self.snap("desktop")
+        self.op("archive", self.row("项目副本")).click()
+        self.submit("archive")
+        expect(self.rows).to_have_count(3)
+        self.nav("bin")
+        self.op("restore", self.row("项目副本")).click()
+        expect(self.rows).to_have_count(0)
+        self.nav("env")
+        expect(self.rows).to_have_count(4)
+        self.page.locator("#query").fill("副本")
+        expect(self.rows).to_have_count(1)
+        expect(self.row("项目副本")).to_be_visible()
+        self.page.locator("#query").fill("")
+        self.passed("built-in template, grouping, copy, archive, restore and search")
+
+    def narrow(self):
+        self.page.set_viewport_size({"width": 800, "height": 800})
+        self.nav("env")
+        self.snap("narrow")
+        self.op("edit", self.row("文献阅读")).click()
+        title = "测试 <em id=literal>安全</em>"
+        self.modal.locator('[name="name"]').fill(title)
+        self.submit("save")
+        expect(self.row(title)).to_be_visible()
+        expect(self.page.locator("#literal")).to_have_count(0)
+        assert self.page.evaluate(
+            "() => document.documentElement.scrollWidth <= window.innerWidth + 1"
+        ), "Content spills outside the management window"
+        self.passed("narrow layout, editing and literal markup rendering")
+
+    def verify_and_edit(self):
+        self.op("verify", self.row("本机线路")).click()
+        expect(self.modal).to_contain_text("api.ipify.org")
+        self.op("cancel", self.modal).first.click()
+        assert not self.clicks("verify")
+        self.op("verify", self.row("本机线路")).click()
+        result = self.submit("verify")
+        assert result["probe"]["ip"] == "192.0.2.17"
+        expect(self.row("本机线路")).to_contain_text("192.0.2.17")
+        assert self.clicks("verify") == [{"op": "verify", "endpoint": ONLINE}]
+        self.op("editRoute", self.row("故障线路")).click()
+        self.modal.locator('[name="name"]').fill("模拟故障")
+        state = self.submit("editRoute")
+        old_id = self.routes_by_name["故障线路"]
+        self.routes_by_name = {r["name"]: r["id"] for r in state["routes"]}
+        assert self.routes_by_name["模拟故障"] == old_id
+        expect(self.row("模拟故障")).to_be_visible()
+        self.passed("explicit external-check consent with mock result and proxy edit")
+
+    def templates(self):
+        self.nav("env")
+        self.op("saveTemplate", self.row("项目 01")).click()
+        self.modal.locator('[name="name"]').fill("实验模板")
+        state = self.submit("saveTemplate")
+        template = state["templates"][0]
+        assert template["urls"] == ["https://workspace.test/"]
+        assert "route" not in template
+        self.nav("templates")
+        self.op("template").and_(self.page.locator(f'[data-id="{template["id"]}"]')).click()
+        expect(self.modal.locator('[name="route"]')).to_have_value("")
+        self.modal.locator('[name="name"]').fill("实验副本")
+        state = self.submit("save")
+        template_profile = next(p for p in state["profiles"] if p["name"] == "实验副本")
+        assert template_profile["route"] == ""
+        assert template_profile["urls"] == template["urls"]
+        expect(self.rows).to_have_count(5)
+        self.passed("custom template saves URLs while excluding route and session")
+
+    def backup(self):
+        self.nav("backup")
+        self.op("exportConfig").click()
+        with self.page.expect_download() as pending:
+            self.submit("exportConfig")
+        destination = self.home / "backup.json"
+        pending.value.save_as(destination)
+        original = json.loads(destination.read_text(encoding="utf-8-sig"))
+        assert set(original) == {"format", "version", "profiles", "routes", "templates"}
+        assert original["format"] == "orbit-config"
+        assert len(original["profiles"]) == 5
+        assert len(original["templates"]) == 1
+        assert len(original["routes"]) == 2
+        for profile in original["profiles"]:
+            assert set(profile) == {"name", "group", "route", "urls", "archived"}
+        with self.page.expect_file_chooser() as chooser:
+            self.op("importConfig").click()
+        with self.exchange("previewConfig") as preview:
+            chooser.value.set_files(destination)
+        summary = preview.value.json()["summary"]
+        assert summary == {"profiles": 5, "templates": 1, "routes": 0, "duplicates": 2}
+        expect(self.modal).to_be_visible()
+        self.snap("restore")
+        state = self.submit("importConfig")
+        assert len(state["profiles"]) == 10
+        assert len(state["templates"]) == 2
+        assert len(state["routes"]) == 2
+        first = next(p for p in state["profiles"] if p["name"] == "项目 01")
+        second = next(p for p in state["profiles"] if p["name"] == "项目 01 (2)")
+        assert second["id"] != first["id"] and not second["running"]
+        assert first["route"] == second["route"] == self.routes_by_name["本机线路"]
+        self.nav("env")
+        self.page.reload()
+        expect(self.rows).to_have_count(10)
+        assert len(self.clicks("launch")) == 1
+        self.passed("download, restore preview, fresh identities and route reuse after reload")
+
+    def windows(self):
+        active = self.row("项目 01")
+        with self.exchange("focus") as focused:
+            self.op("focus", active).click()
+        assert focused.value.ok
+        self.op("close", active).click()
+        expect(self.modal).to_be_visible()
+        self.op("cancel", self.modal).first.click()
+        assert not self.clicks("close")
+        self.op("close", active).click()
+        self.submit("close")
+        expect(self.op("start", active)).to_be_enabled()
+        for action in ("focus", "close"):
+            assert self.clicks(action) == [{"op": action, "profile": self.profiles["项目 01"]}]
+        self.passed("focus and confirmed close are scoped to the owned profile")
+
+    def batch_and_preferences(self):
+        self.nav("env")
+        for label in ("项目 01", "项目 01 (2)"):
+            self.row(label).locator(".rowbox").check()
+        self.op("start", self.page.locator("#batch")).click()
+        self.confirm.click()
+        expect(self.row("项目 01 (2)")).to_contain_text("运行中")
+        self.nav("settings")
+        self.page.locator("#choice").select_option(value="chromium")
+        with self.exchange("browser") as rejected:
+            self.op("browser").click()
+        assert rejected.value.status == 400
+        expect(self.page.locator("#notice")).to_contain_text("关闭")
+        self.nav("env")
+        self.page.locator("#status").select_option(value="on")
+        expect(self.rows).to_have_count(2)
+        self.page.locator("#all").check()
+        self.op("close", self.page.locator("#batch")).click()
+        state = self.submit("close")
+        assert len(state["results"]) == 2 and all(r["ok"] for r in state["results"])
+        assert not any(p["running"] for p in state["profiles"])
+        self.passed("running-only filter and confirmed batch close")
+        self.nav("settings")
+        self.page.locator("#choice").select_option(value="chromium")
+        with self.exchange("browser") as saved:
+            self.op("browser").click()
+        assert saved.value.ok
+        state = saved.value.json()
+        assert state["browserChoice"] == "chromium"
+        assert state["events"]
+        assert all(
+            marker not in entry["text"]
+            for marker in ("workspace.test", "127.0.0.1", "192.0.2.17")
+            for entry in state["events"]
+        )
+        self.page.reload()
+        self.nav("settings")
+        expect(self.page.locator("#choice")).to_have_value("chromium")
+        self.passed("browser preference guard and redacted activity history")
+
+    def pagination(self):
+        self.nav("env")
+        self.op("new").click()
+        self.modal.locator('[name="name"]').fill("页码")
+        self.modal.locator('[name="group"]').fill("分页")
+        self.modal.locator('[name="count"]').fill("26")
+        self.submit("save")
+        self.page.locator("#group").select_option(value="分页")
+        expect(self.rows).to_have_count(25)
+        self.op("next").click()
+        expect(self.rows).to_have_count(1)
+        self.page.locator("#query").fill("页码 15")
+        expect(self.row("页码 15")).to_be_visible()
+        self.nav("env")
+        self.passed("page size and filter reset on 26 additional profiles")
+
+    def run(self):
+        self.start()
+        self.routes()
+        self.verify_and_edit()
+        self.bind_and_start()
+        self.copies_and_groups()
+        self.templates()
+        self.backup()
+        self.windows()
+        self.batch_and_preferences()
+        self.narrow()
+        self.pagination()
