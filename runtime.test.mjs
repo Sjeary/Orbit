@@ -153,3 +153,43 @@ test(
     assert.deepEqual(JSON.parse(readFileSync(result, 'utf8')), buildArgs(opts));
   },
 );
+
+test('Named browser choices never silently select another family', () => {
+  const previous = process.env.ORBIT_BROWSER;
+  try {
+    delete process.env.ORBIT_BROWSER;
+    assert.equal(findBrowser('other'), null);
+    assert.equal(findBrowser('__proto__'), null);
+    const choices = [
+      ['chrome', 'Chrome'],
+      ['edge', 'Edge'],
+      ['chromium', 'Chromium'],
+    ];
+    let first = null;
+    for (const [id, label] of choices) {
+      const found = findBrowser(id);
+      if (found) {
+        assert.equal(found.name, label);
+        first ??= found;
+      }
+    }
+    assert.deepEqual(findBrowser('auto'), first);
+    process.env.ORBIT_BROWSER = process.execPath;
+    for (const id of ['auto', 'chrome', 'edge', 'chromium'])
+      assert.equal(findBrowser(id).path, process.execPath);
+    process.env.ORBIT_BROWSER = process.execPath + '\t.exe';
+    assert.equal(findBrowser('edge'), null);
+  } finally {
+    if (previous === undefined) delete process.env.ORBIT_BROWSER;
+    else process.env.ORBIT_BROWSER = previous;
+  }
+});
+
+test('Launch arguments reject directory traversal, control characters and sparse URL entries', () => {
+  const dirs = [base.dir + '/../../escape', base.dir + '\x7f', base.dir + '\nextra'];
+  if (process.platform === 'win32') {
+    dirs.push('\\\\host\\share\\example', 'C:\\temp\\con', 'C:\\Profile:other', 'C:\\temp\\trailing.');
+  }
+  for (const dir of dirs) assert.throws(() => buildArgs({ ...base, dir }));
+  assert.throws(() => buildArgs({ ...base, urls: Array(1) }));
+});

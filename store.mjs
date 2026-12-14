@@ -1,24 +1,28 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, lstatSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, lstatSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { once } from 'node:events';
-import { buildArgs, normalizeProxy, checkProxy, findBrowser, launch } from './runtime.mjs';
+import { normalizeProxy, checkProxy, findBrowser, launch, waitForBrowserStart } from './runtime.mjs';
+import { windowAction } from './lifecycle.mjs';
+import { verifyProxy } from './verify.mjs';
+import {
+  browsers,
+  exportConfig,
+  fail,
+  field,
+  planImport,
+  readSettings,
+  settings,
+  MAX_CONFIG,
+} from './config.mjs';
 
-const fail = (message) => {
-  throw new Error(message);
-};
-function field(value, name, max = 48) {
-  if (typeof value !== 'string' || !value.trim() || value.length > max || /[\x00-\x1F\x7f]/.test(value))
-    fail(name + '需要 1–' + max + ' 个字符');
-  return value.trim();
-}
+export const version = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 function alive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
-  } catch (error) {
-    return error.code !== 'ESRCH';
+  } catch (e) {
+    return e.code !== 'ESRCH';
   }
 }
 function privateDir(dir) {
@@ -26,26 +30,13 @@ function privateDir(dir) {
   const attr = lstatSync(dir);
   if (attr.isSymbolicLink() || !attr.isDirectory()) fail('资料目录不能是链接');
 }
-function verify(data, root) {
-  if (
-    data?.v !== 1 ||
-    !Number.isSafeInteger(data.rev) ||
-    !Array.isArray(data.profiles) ||
-    !Array.isArray(data.routes)
-  )
-    fail('配置文件格式不正确，已停止读取，未覆盖原件');
-  const ids = new Set();
-  for (const item of [...data.routes, ...data.profiles]) {
-    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(item?.id) || ids.has(item.id))
-      fail('记录标识损坏');
-    ids.add(item.id);
-    field(item.name, '名称', 64);
-  }
-  for (const route of data.routes) normalizeProxy(route.endpoint);
-  for (const p of data.profiles) {
-    field(p.group, '分组', 32);
-    if (typeof p.route !== 'string' || typeof p.archived !== 'boolean') fail('环境数据损坏');
-    buildArgs({ dir: join(root, 'profiles', p.id), urls: p.urls, endpoint: null });
+function atomicWrite(file, text) {
+  const tmp = file + '.' + randomUUID() + '.tmp';
+  try {
+    writeFileSync(tmp, text, { flag: 'wx', mode: 0o600, flush: true });
+    renameSync(tmp, file);
+  } finally {
+    rmSync(tmp, { force: true });
   }
 }
 export function openStore(base, adapter = {}) {
@@ -53,53 +44,153 @@ export function openStore(base, adapter = {}) {
     file = join(root, 'orbit.json');
   privateDir(root);
   const test = adapter.check || checkProxy;
+  const verify = adapter.verify || verifyProxy;
   const spawn = adapter.launch || launch;
-  const browser = adapter.browser || findBrowser();
+  const operate = adapter.windowAction || windowAction;
+  const detect = adapter.findBrowser || findBrowser;
   const running = adapter.alive || alive;
-  let data = existsSync(file)
-    ? JSON.parse(readFileSync(file, 'utf8'))
-    : { v: 1, rev: 0, profiles: [], routes: [] };
-  verify(data, root);
+  if (existsSync(file) && !lstatSync(file).isFile()) fail('配置文件不能是链接或目录');
+  let previous = existsSync(file) ? readFileSync(file, 'utf8') : null;
+  if (previous === null && existsSync(file + '.prev'))
+    fail('主配置已缺失，请检查 orbit.json.prev 后再恢复');
+  let data = readSettings(
+    previous === null ? { v: 1, rev: 0, profiles: [], routes: [] } : JSON.parse(previous),
+    root,
+  );
+  const browserFor = (choice) => adapter.browser || detect(choice);
+  let browser = browserFor(data.browserChoice);
   const isRunning = (p) => Boolean(p.pid && running(p.pid));
-  const routeFor = (id) =>
-    data.routes.find((r) => r.id === id) || fail('绑定线路不存在，请重新选择，不会改用系统网络');
+  const routeFor = (id) => data.routes.find((r) => r.id === id) || fail('线路不存在，请先重新绑定');
+  const idOnly = (args) => {
+    if (!Array.isArray(args.ids) || !args.ids.length || new Set(args.ids).size !== args.ids.length)
+      fail('请选择有效的工作环境');
+    const ids = new Set(args.ids);
+    const list = data.profiles.filter((p) => ids.has(p.id));
+    if (list.length !== ids.size) fail('工作环境不存在，请刷新');
+    return list;
+  };
   function view() {
     return structuredClone({
       rev: data.rev,
+      version,
       browser: browser?.name || '',
+      platform: process.platform + ' / ' + process.arch,
+      browserChoice: data.browserChoice,
+      events: data.events,
+      templates: data.templates,
       routes: data.routes,
       profiles: data.profiles.map(({ pid, ...p }) => ({ ...p, running: isRunning({ pid }) })),
     });
   }
-  function commit(next) {
-    verify(next, root);
+  function commit(next, event) {
     next.rev++;
-    const temp = file + '.' + randomUUID() + '.tmp';
-    writeFileSync(temp, JSON.stringify(next, null, 2), { flag: 'wx', mode: 0o600, flush: true });
-    renameSync(temp, file);
+    if (event) next.events = [{ at: Date.now(), text: event }, ...next.events].slice(0, 50);
+    const text = JSON.stringify(next);
+    if (Buffer.byteLength(text) > MAX_CONFIG) fail('本机配置超过 16 MiB，尚未保存');
+    if (previous !== null) atomicWrite(file + '.prev', previous);
+    atomicWrite(file, text);
+    previous = text;
     data = next;
   }
+  function sameVersion(rev) {
+    if (rev !== data.rev) fail('另一窗口刚更新了配置，请刷新后重试');
+  }
+  let activeChecks = 0;
   async function execute({ op, rev, ...args }) {
     if (op === 'state') return view();
-    if (rev !== data.rev) fail('另一个窗口刚更新了配置，请刷新后重试');
-    if (op === 'check') {
+    sameVersion(rev);
+    if (op === 'exportConfig') return { backup: exportConfig(data) };
+    if (op === 'check' || op === 'verify') {
+      if (activeChecks >= 8) fail('正在检查的线路较多，请稍后再试');
       const route = routeFor(args.id);
-      const result = await test(route.endpoint);
-      if (rev !== data.rev) fail('检查期间配置已变动，请重试');
-      return { rev, probe: result };
+      ++activeChecks;
+      try {
+        const probe = await (op === 'check' ? test : verify)(route.endpoint);
+        if (rev !== data.rev) fail('检查期间配置已变动，请重试');
+        return { rev, probe };
+      } finally {
+        --activeChecks;
+      }
+    }
+    if (op === 'focus' || op === 'close') {
+      const list = idOnly(args);
+      if (!browser) fail('未找到对应的浏览器，请手动操作');
+      if ((op === 'focus' && list.length !== 1) || list.length > 30)
+        fail('请每次聚焦一个环境，或选择最多 30 个环境关闭');
+      const results = [];
+      for (const p of list) {
+        try {
+          if (!isRunning(p)) fail('该环境已停止');
+          const message = await operate({
+            action: op,
+            pid: p.pid,
+            dir: join(root, 'profiles', p.id),
+            browser,
+          });
+          results.push({ id: p.id, ok: true, message });
+        } catch (error) {
+          results.push({ id: p.id, ok: false, message: error.message });
+        }
+      }
+      const failed = results.filter((r) => !r.ok);
+      const message =
+        results.length === 1
+          ? results[0].message
+          : '已发送 ' +
+            (results.length - failed.length) +
+            ' 个请求，' +
+            failed.length +
+            ' 个未执行' +
+            (failed.length ? '。' + failed[0].message : '');
+      return { ...view(), results, message };
     }
     const next = structuredClone(data);
-    let message = '';
-    if (op === 'import') {
+    let message = '',
+      event = '',
+      nextBrowser = browser;
+    if (op === 'previewConfig' || op === 'importConfig') {
+      const { added, summary } = planImport(data, args.backup, root);
+      for (const k of ['routes', 'profiles', 'templates']) next[k] = next[k].concat(added[k]);
+      if (Buffer.byteLength(JSON.stringify(next)) > MAX_CONFIG - 512)
+        fail('合并后本机配置将超过 16 MiB，无法导入');
+      if (op === 'previewConfig') return { summary };
+      message =
+        '已导入 ' +
+        summary.profiles +
+        ' 个环境、' +
+        summary.templates +
+        ' 个模板和 ' +
+        summary.routes +
+        ' 条新线路';
+    } else if (op === 'browser') {
+      if (!browsers.includes(args.choice)) fail('未知的浏览器选项');
+      if (data.profiles.some(isRunning)) fail('请关闭所有工作环境后再切换浏览器');
+      nextBrowser = browserFor(args.choice);
+      if (!nextBrowser && args.choice !== 'auto') fail('未检测到所选浏览器，请检查安装位置');
+      next.browserChoice = args.choice;
+      message = '已保存浏览器设置';
+    } else if (op === 'saveTemplate') {
+      const fields = settings(args, root);
+      if (args.id) {
+        const template = next.templates.find((t) => t.id === args.id) || fail('模板不存在');
+        Object.assign(template, fields);
+      } else next.templates.push({ id: randomUUID(), ...fields });
+      message = '已保存启动模板';
+    } else if (op === 'dropTemplate') {
+      const i = next.templates.findIndex((t) => t.id === args.id);
+      if (i < 0) fail('模板不存在');
+      next.templates.splice(i, 1);
+      message = '已删除模板，之前创建的环境不变';
+    } else if (op === 'import') {
       if (!Array.isArray(args.rows) || args.rows.length < 1 || args.rows.length > 100)
         fail('每次可导入 1–100 条代理');
       const endpoints = new Set(next.routes.map((r) => r.endpoint));
       let added = 0;
       for (const [index, r] of args.rows.entries()) {
         try {
-          const endpoint = normalizeProxy(r.endpoint);
+          const endpoint = normalizeProxy(r?.endpoint);
           if (endpoints.has(endpoint)) continue;
-          const name = field(r.name || endpoint.split('://')[1], '线路名称', 64);
+          const name = field(r.name || endpoint.split('://')[1].slice(0, 64), '线路名称', 64);
           next.routes.push({ id: randomUUID(), name, endpoint });
           endpoints.add(endpoint);
           added++;
@@ -108,6 +199,18 @@ export function openStore(base, adapter = {}) {
         }
       }
       message = '已添加 ' + added + ' 条线路，跳过 ' + (args.rows.length - added) + ' 条重复地址';
+    } else if (op === 'editRoute') {
+      const route = routeFor(args.id);
+      if (data.profiles.some((p) => p.route === route.id && isRunning(p)))
+        fail('请先关闭所有使用这条线路的环境');
+      const endpoint = normalizeProxy(args.endpoint);
+      if (data.routes.some((r) => r.id !== route.id && r.endpoint === endpoint))
+        fail('该代理地址已存在，请直接使用已有线路');
+      Object.assign(
+        next.routes.find((r) => r.id === route.id),
+        { endpoint, name: field(args.name, '线路名称', 64) },
+      );
+      message = '已更新代理线路';
     } else if (op === 'dropRoute') {
       const route = routeFor(args.id);
       if (next.profiles.some((p) => p.route === route.id))
@@ -115,13 +218,8 @@ export function openStore(base, adapter = {}) {
       next.routes = next.routes.filter((r) => r.id !== route.id);
       message = '已移除线路';
     } else if (op === 'save') {
-      const name = field(args.name, '环境名称', 48);
-      const group = field(args.group || '未分组', '分组', 32);
-      if (!Array.isArray(args.urls) || args.urls.length > 12) fail('每个环境最多可设置 12 个启动页');
-      const urls = args.urls.map((u) => field(u, '启动页', 1800));
-      if (urls.join(' ').length > 12000) fail('启动页总长度过长');
-      const route = args.route === '' ? '' : routeFor(args.route).id;
-      const fields = { name, group, route, urls };
+      const fields = settings({ ...args, group: args.group || '未分组' }, root);
+      fields.route = args.route === '' ? '' : routeFor(args.route).id;
       if (args.id) {
         const p = next.profiles.find((p) => p.id === args.id);
         if (!p || p.archived || isRunning(p)) fail('请先关闭浏览器，归档环境要先恢复');
@@ -129,21 +227,21 @@ export function openStore(base, adapter = {}) {
       } else {
         const count = args.count ?? 1;
         if (!Number.isInteger(count) || count < 1 || count > 30) fail('单次可以创建 1–30 个环境');
-        if (count > 1 && name.length > 45) fail('批量创建时请将名称缩短至 45 个字符以内');
+        if (count > 1 && fields.name.length > 45) fail('批量创建时请将名称缩短至 45 个字符以内');
         for (let i = 1; i <= count; i++)
           next.profiles.push({
             ...fields,
             id: randomUUID(),
-            name: count === 1 ? name : name + ' ' + String(i).padStart(2, '0'),
+            name: count === 1 ? fields.name : fields.name + ' ' + String(i).padStart(2, '0'),
             archived: false,
           });
       }
       message = args.id ? '已更新环境' : '已创建 ' + (args.count || 1) + ' 个独立环境';
     } else if (['bind', 'archive', 'restore', 'start'].includes(op)) {
-      const ids = Array.isArray(args.ids) ? new Set(args.ids) : new Set();
+      idOnly(args);
+      const ids = new Set(args.ids);
       const list = next.profiles.filter((p) => ids.has(p.id));
-      if (!list.length || list.length !== ids.size) fail('请选择有效环境');
-      if (list.some((p) => isRunning(p))) fail('请先在浏览器中关闭所选环境的所有窗口，再等待进程退出');
+      if (list.some(isRunning)) fail('请先在浏览器中关闭所选环境的所有窗口，再等待进程退出');
       if (list.some((p) => p.archived !== (op === 'restore'))) fail('环境已归档或已恢复，请刷新后重试');
       if (op === 'start') {
         if (list.length !== 1) fail('请依次启动');
@@ -154,16 +252,19 @@ export function openStore(base, adapter = {}) {
         privateDir(join(root, 'profiles'));
         const dir = join(root, 'profiles', p.id);
         privateDir(dir);
+        if (Buffer.byteLength(JSON.stringify(next)) > MAX_CONFIG - 512)
+          fail('配置接近容量上限，请先精简配置再启动');
         const child = spawn({ browser, dir, urls: p.urls, endpoint });
         try {
-          await once(child, 'spawn');
-        } catch {
-          fail('无法启动浏览器，请检查浏览器路径和权限');
+          await waitForBrowserStart(child);
+        } catch (error) {
+          fail(error.message.includes('浏览器') ? error.message : '无法启动浏览器，请检查浏览器路径和权限');
         }
         child.unref();
         p.pid = child.pid;
         p.last = Date.now();
         message = '已请求启动 ' + p.name;
+        event = '已启动一个工作环境';
       } else if (op === 'bind') {
         const route = args.route === '' ? '' : routeFor(args.route).id;
         list.forEach((p) => (p.route = route));
@@ -173,13 +274,26 @@ export function openStore(base, adapter = {}) {
         message = op === 'archive' ? '已归档，浏览器数据保留在本机' : '已恢复环境';
       }
     } else fail('未知操作');
-    commit(next);
+    try {
+      commit(next, event || message);
+    } catch (error) {
+      // Keep the process guard in memory when the OS succeeds but the disk write fails.
+      if (op === 'start') {
+        const launched = next.profiles.find((p) => p.id === args.ids[0]);
+        Object.assign(
+          data.profiles.find((p) => p.id === launched.id),
+          { pid: launched.pid, last: launched.last },
+        );
+        fail('浏览器已启动，但进程状态保存失败。请先关闭该窗口并检查磁盘空间');
+      }
+      throw error;
+    }
+    browser = nextBrowser;
     return { ...view(), message };
   }
-  // Serial mutations keep simultaneous tabs from racing a profile launch or changing its route.
   let tail = Promise.resolve();
   return (request) => {
-    if (request?.op === 'check') return execute(request);
+    if (['check', 'verify', 'state'].includes(request?.op)) return execute(request);
     const result = tail.then(() => execute(request));
     tail = result.catch(() => {});
     return result;

@@ -1,12 +1,13 @@
 import http from 'node:http';
 import { randomBytes, createHash } from 'node:crypto';
-import { readFileSync, realpathSync, mkdirSync } from 'node:fs';
+import { readFileSync, realpathSync, mkdirSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { openStore } from './store.mjs';
+import { openStore, version } from './store.mjs';
+import { MAX_CONFIG } from './config.mjs';
 import { findBrowser } from './runtime.mjs';
 
 export async function serve(base, options = {}) {
@@ -57,14 +58,30 @@ export async function serve(base, options = {}) {
       let bytes = 0;
       for await (const part of req) {
         bytes += part.length;
-        if (bytes > 65536) return send(413, { error: '单次请求超过 64 KB，请分批操作' });
+        if (bytes > MAX_CONFIG + 1024) return send(413, { error: '备份上限为 16 MiB' });
         chunks.push(part);
       }
       const command = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (
+        !command ||
+        typeof command !== 'object' ||
+        Array.isArray(command) ||
+        typeof command.op !== 'string'
+      )
+        return send(400, { error: '请求格式无效' });
+      if (bytes > 65536 && !['previewConfig', 'importConfig'].includes(command.op))
+        return send(413, { error: '单次普通请求超过 64 KiB，请分批操作' });
       const result = await handle(command);
       send(200, result);
     } catch (e) {
-      send(400, { error: e.code ? '本机读写失败，请检查目录和文件权限' : e.message });
+      send(400, {
+        error:
+          e instanceof SyntaxError
+            ? '请求中的 JSON 格式无效'
+            : e.code
+              ? '本机操作失败，请检查目录和权限'
+              : e.message,
+      });
     }
   });
   app.listen({ host: '127.0.0.1', port, exclusive: true });
@@ -78,14 +95,20 @@ export async function serve(base, options = {}) {
   return { app, origin, url: origin + '/#' + secret };
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (
+  process.argv[1] &&
+  existsSync(process.argv[1]) &&
+  pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url
+) {
   try {
     const base = process.env.ORBIT_HOME
       ? resolve(process.env.ORBIT_HOME)
       : join(homedir(), '.orbit-workspaces');
     const { url } = await serve(base);
     console.log(
-      '\nOrbit  ·  本机环境管理  /  原型 0.1\n\n请保留此窗口。若未自动打开，请在浏览器中打开下面的本次访问链接，请勿转发。\n\n' +
+      '\nOrbit  ·  本机环境管理  /  v' +
+        version +
+        '\n\n请保留此窗口。若未自动打开，请在浏览器中打开下面的本次访问链接，请勿转发。\n\n' +
         url +
         '\n\n按 Ctrl+C 关闭管理端。退出前请先在浏览器中关闭工作环境。\n',
     );

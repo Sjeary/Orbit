@@ -1,0 +1,175 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { buildArgs, normalizeProxy } from './runtime.mjs';
+
+export const MAX_CONFIG = 16 * 1024 * 1024;
+export const browsers = ['auto', 'chrome', 'edge', 'chromium'];
+export const fail = (message) => {
+  throw new Error(message);
+};
+export function field(value, name, max = 48) {
+  if (typeof value !== 'string' || !value.trim() || value.length > max || /[\x00-\x1f\x7f]/.test(value))
+    fail(name + '需要 1–' + max + ' 个字符');
+  return value.trim();
+}
+export function settings(input, root) {
+  const name = field(input.name, '名称');
+  const group = field(input.group ?? '未分组', '分组', 32);
+  if (!Array.isArray(input.urls) || input.urls.length > 12) fail('每个工作环境最多 12 个启动页');
+  const urls = input.urls.map((url) => field(url, '启动页', 1800));
+  if (urls.join(' ').length > 12000) fail('启动页总长度过长');
+  buildArgs({ dir: join(root, 'profiles', '00000000-0000-0000-0000-000000000000'), urls, endpoint: null });
+  return { name, group, urls };
+}
+function identifier(id, seen) {
+  if (typeof id !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id) || seen.has(id))
+    fail('配置记录编号无效或重复');
+  seen.add(id);
+}
+export function readSettings(raw, root) {
+  if (
+    raw?.v !== 1 ||
+    !Number.isSafeInteger(raw.rev) ||
+    raw.rev < 0 ||
+    !Array.isArray(raw.profiles) ||
+    !Array.isArray(raw.routes)
+  )
+    fail('配置文件损坏或版本不兼容，原件保持不变');
+  const { templates = [], events = [], browserChoice = 'auto' } = raw;
+  if (!Array.isArray(templates) || !Array.isArray(events) || !browsers.includes(browserChoice))
+    fail('配置中的偏好、模板或日志格式无效');
+  const seen = new Set();
+  for (const item of [...raw.profiles, ...raw.routes, ...templates]) identifier(item?.id, seen);
+  const routes = raw.routes.map(({ id, name, endpoint }) => ({
+    id,
+    name: field(name, '线路名称', 64),
+    endpoint: normalizeProxy(endpoint),
+  }));
+  const routeIds = new Set(routes.map((r) => r.id));
+  const profiles = raw.profiles.map((p) => {
+    if (p.route !== '' && !routeIds.has(p.route)) fail('绑定线路缺失，已停止加载，请从有效副本恢复');
+    if (
+      typeof p.archived !== 'boolean' ||
+      (p.pid != null && (!Number.isSafeInteger(p.pid) || p.pid <= 0)) ||
+      (p.last != null && !Number.isSafeInteger(p.last))
+    )
+      fail('环境运行数据无效');
+    return {
+      id: p.id,
+      ...settings(p, root),
+      route: p.route,
+      archived: p.archived,
+      ...(p.pid ? { pid: p.pid } : {}),
+      ...(p.last ? { last: p.last } : {}),
+    };
+  });
+  return {
+    v: 1,
+    rev: raw.rev,
+    profiles,
+    routes,
+    templates: templates.map((t) => ({ id: t.id, ...settings(t, root) })),
+    browserChoice,
+    events: events.slice(0, 50).map((e) => {
+      if (!Number.isSafeInteger(e.at)) fail('操作日志时间格式不正确');
+      return { at: e.at, text: field(e.text, '操作', 100) };
+    }),
+  };
+}
+export function exportConfig(data) {
+  const backup = {
+    format: 'orbit-config',
+    version: 1,
+    profiles: data.profiles.map(({ name, group, route, urls, archived }) => ({
+      name,
+      group,
+      route,
+      urls: [...urls],
+      archived,
+    })),
+    routes: data.routes.map(({ id, name, endpoint }) => ({ id, name, endpoint })),
+    templates: data.templates.map(({ name, group, urls }) => ({ name, group, urls: [...urls] })),
+  };
+  if (Buffer.byteLength(JSON.stringify(backup)) > MAX_CONFIG)
+    fail('配置文件超过 16 MiB，请先精简启动页或代理库');
+  return backup;
+}
+function only(item, keys) {
+  if (
+    !item ||
+    typeof item !== 'object' ||
+    Array.isArray(item) ||
+    Object.keys(item).some((k) => !keys.includes(k)) ||
+    keys.some((k) => !Object.hasOwn(item, k))
+  )
+    fail('配置缺少字段或含未识别的字段，请使用 Orbit 导出的文件');
+}
+function nameAllocator(existing) {
+  const names = new Set(existing.map((item) => item.name));
+  const counter = new Map();
+  return (name) => {
+    let n = counter.get(name) || 1;
+    let result = name;
+    while (names.has(result)) {
+      const suffix = ' (' + ++n + ')';
+      result = name.slice(0, 48 - suffix.length).replace(/[\uD800-\uDBFF]$/, '') + suffix;
+    }
+    names.add(result);
+    counter.set(name, n);
+    return result;
+  };
+}
+// Import constructs new IDs only. No process data, user paths or filesystem operations.
+export function planImport(data, input, root) {
+  only(input, ['format', 'version', 'profiles', 'routes', 'templates']);
+  if (
+    input.format !== 'orbit-config' ||
+    input.version !== 1 ||
+    ![input.routes, input.profiles, input.templates].every(Array.isArray)
+  )
+    fail('该配置备份格式或版本不受支持');
+  if (Buffer.byteLength(JSON.stringify(input)) > MAX_CONFIG) fail('备份文件超过 16 MiB');
+  const added = { routes: [], profiles: [], templates: [] };
+  const ids = new Set(),
+    mapping = new Map([['', '']]);
+  const endpoints = new Map(data.routes.map((r) => [r.endpoint, r.id]));
+  for (const r of input.routes) {
+    only(r, ['id', 'name', 'endpoint']);
+    identifier(r.id, ids);
+    const name = field(r.name, '代理名称', 64),
+      endpoint = normalizeProxy(r.endpoint);
+    if (!endpoints.has(endpoint)) {
+      const id = randomUUID();
+      added.routes.push({ id, name, endpoint });
+      endpoints.set(endpoint, id);
+    }
+    mapping.set(r.id, endpoints.get(endpoint));
+  }
+  const profileName = nameAllocator(data.profiles),
+    templateName = nameAllocator(data.templates);
+  for (const p of input.profiles) {
+    only(p, ['name', 'group', 'urls', 'route', 'archived']);
+    if (!mapping.has(p.route) || typeof p.archived !== 'boolean')
+      fail('备份含无效的线路引用或归档状态，尚未导入');
+    const fields = settings(p, root);
+    added.profiles.push({
+      id: randomUUID(),
+      ...fields,
+      name: profileName(fields.name),
+      archived: p.archived,
+      route: mapping.get(p.route),
+    });
+  }
+  for (const t of input.templates) {
+    only(t, ['name', 'group', 'urls']);
+    const fields = settings(t, root);
+    added.templates.push({ id: randomUUID(), ...fields, name: templateName(fields.name) });
+  }
+  const summary = {
+    profiles: added.profiles.length,
+    routes: added.routes.length,
+    templates: added.templates.length,
+    duplicates: input.routes.length - added.routes.length,
+  };
+  return { added, summary };
+}
