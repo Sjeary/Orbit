@@ -1,0 +1,113 @@
+name: Orbit quality and portable builds
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: orbit-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PYTHONUTF8: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  verify:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-ci
+          - os: windows-2025
+            target: windows-x64
+          - os: macos-15
+            target: macos-arm64
+          - os: macos-15-intel
+            target: macos-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run check
+      - run: npm test
+      - run: python packaging/smoke.py --source
+      - run: npm run perf
+      - run: python -m pip install -r perf/requirements.txt
+      - if: runner.os == 'Linux'
+        run: python -m playwright install --with-deps chromium
+      - if: runner.os != 'Linux'
+        run: python -m playwright install chromium
+      - run: python e2e/run.py
+      - run: python optional/isolation.py
+      - name: Concurrent browser benchmark
+        run: python perf/browser.py --rounds 1 --output artifacts/browser.json
+      - name: Build, inspect and start the native package
+        if: matrix.target != 'linux-ci'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          python packaging/build.py --target "$TARGET"
+          python packaging/verify.py --target "$TARGET"
+          python packaging/smoke.py --target "$TARGET"
+      - name: Publish test evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: evidence-${{ matrix.target }}
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 10
+      - name: Save portable package
+        if: success() && matrix.target != 'linux-ci'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: portable-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+  draft-release:
+    name: Stage a private release draft on a version tag
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: portable-*
+          path: incoming
+      - name: Verify all three packages against this revision and prepare draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+          mkdir -p dist
+          cp incoming/*/*.zip dist/
+          cat incoming/*/SHA256SUMS.txt | sort > dist/SHA256SUMS.txt
+          test "$(find dist -name '*.zip' | wc -l)" -eq 3
+          python3 packaging/verify.py
+          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/SHA256SUMS.txt \
+            --draft --verify-tag --title "Orbit $GITHUB_REF_NAME" --notes-file CHANGELOG.md
