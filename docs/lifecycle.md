@@ -28,7 +28,7 @@
 
 ## 复核方法
 
-运行 `node --test runtime.test.mjs lifecycle.test.mjs`。测试只使用临时资料与受控子进程。Linux 下读取真实进程的归属和参数，用模拟窗口工具检查目标选择与拒绝条件。测试未操作用户浏览器窗口。
+运行 `node --test runtime.test.mjs lifecycle.test.mjs`。测试只使用临时资料与受控子进程。Linux 下读取真实进程的归属和参数，用模拟窗口工具检查目标选择与拒绝条件。Windows 与 Mac 使用系统编译器检查对应的窗口脚本，并用测试替身验证目标参数和错误处理。Windows 还检查目录联接。测试未操作用户浏览器窗口。
 
 发布前可在各原生桌面完成下列手工检查。
 

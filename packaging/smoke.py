@@ -13,16 +13,16 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from portable import ROOT, TARGETS, binary, bundle_name, require, snapshot
+from portable import ROOT, TARGETS, binary, bundle_name, launcher, require, sha_file, snapshot
 from verify import verify_zip
 
 
-def exercise(folder, node, expected, home):
+def exercise(folder, command, expected, home, *, windows_launcher=False):
     env = dict(os.environ, ORBIT_HOME=str(home))
     for key in ("NODE_OPTIONS", "NODE_PATH", "ORBIT_BROWSER"):
         env.pop(key, None)
     with subprocess.Popen(
-        [node, str(folder / "server.mjs"), "--no-open"], cwd=folder, env=env,
+        command, cwd=folder, env=env,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, encoding="utf-8",
     ) as proc:
         try:
@@ -53,7 +53,14 @@ def exercise(folder, node, expected, home):
             require((home / "orbit.json").is_file(), "Data folder not respected")
             print("PASS", expected, state["platform"], "loopback, panel, creation, disk and backup")
         finally:
-            proc.terminate()
+            if windows_launcher and proc.poll() is None:
+                # cmd.exe waits for Node. Terminate only the tree of our test shell,
+                # which still has a live process handle and no user browser.
+                taskkill = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
+                subprocess.run([str(taskkill), "/PID", str(proc.pid), "/T", "/F"],
+                               check=True, timeout=12, stdout=subprocess.DEVNULL)
+            else:
+                proc.terminate()
             try:
                 proc.wait(timeout=8)
             except subprocess.TimeoutExpired:
@@ -70,7 +77,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="Orbit 测试 ") as tmp:
         temp=Path(tmp)
         if args.source:
-            exercise(ROOT, "node", version, temp / "用户 资料")
+            exercise(ROOT, ["node", "server.mjs", "--no-open"], version, temp / "用户 资料")
             return
         host = {"win32":"windows", "darwin":"macos"}.get(sys.platform,"other")
         machine = {"x86_64":"x64","amd64":"x64","arm64":"arm64"}.get(platform.machine().lower(),"other")
@@ -83,8 +90,17 @@ def main():
         else:
             with zipfile.ZipFile(path) as archive:
                 archive.extractall(temp)
-        node=temp / package / binary(args.target)
-        exercise(temp/package/"app", str(node), version, temp/"用户 资料")
+        root = temp / package
+        node = root / binary(args.target)
+        exercise(root / "app", [str(node), "server.mjs", "--no-open"], version, temp / "用户 资料")
+        start = launcher(args.target)
+        if host == "windows":
+            shell = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
+            command = [str(shell), "/d", "/v:off", "/c", start, "--no-open"]
+        else:
+            command = [str(root / start), "--no-open"]
+        exercise(root, command, version, temp / "启动 脚本", windows_launcher=host == "windows")
+        print(f"PASS launcher {start} --no-open | SHA256 {sha_file(path)}  {path.name}")
 
 
 if __name__=="__main__":

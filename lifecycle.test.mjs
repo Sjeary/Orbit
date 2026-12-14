@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import childProcess, { spawn } from 'node:child_process';
+import childProcess, { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -67,10 +67,10 @@ test('Restored PIDs, unrelated processes, malformed requests and other directori
   assert.equal(child.exitCode, null);
 });
 
-test('Linked profile directories are not launched', { skip: process.platform === 'win32' }, (t) => {
+test('Linked profile directories are not launched', (t) => {
   const { dir, root, browser } = data(t);
   const path = join(root, 'linked');
-  symlinkSync(dir, path, 'dir');
+  symlinkSync(dir, path, process.platform === 'win32' ? 'junction' : 'dir');
   assert.throws(() => launch({ browser, dir: path, urls: [], endpoint: null }), /链接/);
 });
 
@@ -169,3 +169,69 @@ test(
     assert.equal(applied.length, 2);
   },
 );
+
+// Check the actual scripts with native compilers, without running desktop actions.
+if (process.platform === 'darwin' || process.platform === 'win32') {
+  test('Native window bridge compiles and maps permission, ambiguity and success results', async (t) => {
+    const { root, dir, browser } = data(t);
+    const child = fixtureProcess(dir);
+    t.after(() => release(child));
+    await once(child, 'spawn');
+    const pid = child.pid;
+    const requests = [];
+    let answer = 'focus';
+    const bridge = await isolatedBridge((file, args, options) => {
+      assert.equal(options.shell, false);
+      if (file === '/bin/ps') {
+        assert.equal(args[2], String(pid));
+        return process.pid + ' node --user-data-dir=' + dir + ' --no-first-run --new-window';
+      }
+      if (process.platform === 'darwin') {
+        assert.equal(file, '/usr/bin/osascript');
+        assert.equal(args[2], String(pid));
+        requests.push([args[1], args.at(-1)]);
+      } else {
+        assert.match(file, /powershell\.exe$/i);
+        assert.equal(options.env.ORBIT_WINDOW_ID, String(pid));
+        assert.equal(options.env.ORBIT_WINDOW_PARENT, String(process.pid));
+        assert.equal(options.env.ORBIT_WINDOW_DIR, dir);
+        requests.push([args.at(-1), options.env.ORBIT_WINDOW_ACTION]);
+      }
+      return answer;
+    });
+    bridge.trackLaunch(child, { browser, dir, started: Date.now() });
+    const req = { browser, dir, action: 'close', pid };
+    assert.match(await bridge.windowAction({ ...req, action: 'focus' }), /请求/);
+    answer = 'multiple';
+    await assert.rejects(bridge.windowAction(req), /唯一/);
+    answer = 'denied';
+    await assert.rejects(bridge.windowAction(req), /系统未接受/);
+    answer = 'close';
+    assert.match(await bridge.windowAction(req), /关闭请求/);
+    assert.deepEqual(requests.map((row) => row[1]), ['focus', 'close', 'close', 'close']);
+    const code = requests[0][0];
+    assert.ok(requests.every(([script]) => script === code));
+    assert.ok(!code.includes(dir));
+    if (process.platform === 'darwin') {
+      execFileSync('/usr/bin/osacompile', ['-o', join(root, 'check.scpt'), '-e', code], { timeout: 20000 });
+    } else {
+      const file = join(root, 'check.ps1');
+      writeFileSync(file, code);
+      const ps = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const check = [
+        "$ErrorActionPreference = 'Stop'",
+        '$null = [scriptblock]::Create([IO.File]::ReadAllText($env:ORBIT_TEST_SCRIPT))',
+        'Add-Type -TypeDefinition ([IO.File]::ReadAllText($env:ORBIT_TEST_CS))',
+      ].join('\n');
+      const cs = join(root, 'check.cs');
+      const source = code.match(/Add-Type -TypeDefinition @'\r?\n([\s\S]+?)\r?\n'@/);
+      assert.ok(source);
+      writeFileSync(cs, source[1]);
+      execFileSync(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', check], {
+        env: { ...process.env, ORBIT_TEST_SCRIPT: file, ORBIT_TEST_CS: cs },
+        timeout: 20000,
+      });
+    }
+    assert.equal(child.exitCode, null);
+  });
+}

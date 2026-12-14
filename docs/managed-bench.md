@@ -38,7 +38,7 @@ Linux x86_64，9 个逻辑 CPU，系统报告内存 9,967 MiB。无头 Chromium 
 
 ## 原始样本和源码
 
-- [旧版串行样本](../perf/results/linux-managed-serial.json) 保留原始格式 `schema=1`。测试时的管理端代码与提交 `0fe45e0` 的六个模块逐项核对，SHA-256 均一致。每个环境各有一次请求，`offset_ms` 为请求相对批次起点的偏移量，`get_ms`、`ack_ms` 和 `response_ms` 均相对该次请求起点。
+- [旧版串行样本](../perf/results/linux-managed-serial.json) 保留原始格式 `schema=1`。测试时的管理端代码与[仓库基线](https://github.com/Sjeary/Orbit/commit/02dd665)（本地提交 `0fe45e0`） 的六个模块逐项核对，SHA-256 均一致。每个环境各有一次请求，`offset_ms` 为请求相对批次起点的偏移量，`get_ms`、`ack_ms` 和 `response_ms` 均相对该次请求起点。
 - [新版样本](../perf/results/linux-managed.json) 使用 `schema=2`。每次请求的起点偏移和响应耗时记录在 `requests` 中。`profiles` 逐环境记录实际命中的 GET 与 POST，`get_ms` 和 `ack_ms` 都以批次起点为零。脚本不把一个批量响应拆算成单环境响应。
 - 两个版本的 `all_response_ms`、`last_get_ms`、`last_ack_ms` 计时口径一致。上述两表依据这三个字段生成。
 

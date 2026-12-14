@@ -11,11 +11,14 @@
 | 基准及优化 | PERF-01，[并发启动](browser-bench.md)、[生产管理端前后对照](managed-bench.md)、[验收汇总](verification.md) |
 | 发布工程 | [便携包制作](packaging.md)、[四平台工作流](../.github/workflows/quality.yml)与 GitHub 问题、PR 模板 |
 
+## 远端验收
+
+REL-11 已完成。[首轮工作流](https://github.com/Sjeary/Orbit/actions/runs/49367634078)四个原生任务通过，[报告](verification.md)记录了各任务原始日志及性能。后续验收分为[桌面行为](https://github.com/Sjeary/Orbit/issues/1)、[真实线路](https://github.com/Sjeary/Orbit/issues/2)和[签名与发行](https://github.com/Sjeary/Orbit/issues/3)。
+
 ## 正式发布前
 
 | 工单 | 优先级 | 目标和关闭依据 |
 |---|---|---|
-| REL-11 | P0 | 在目标账号的独立私有仓库核对主分支源码和提交，确认工作流可执行。记录四个 job 的链接和结果 |
 | REL-12 | P0 | Windows x64 原生验证。使用解压路径带中文和空格的便携包，测试 Edge 与 Chrome。保存首启、重启、切换和退出结果 |
 | REL-13 | P0 | 分别在 Apple 芯片 Mac 与 Intel Mac 完成原生测试，核对压缩文件权限、系统打开策略、聚焦和拒绝辅助功能时的降级提示 |
 | NET-11 | P0 | 使用自有授权线路实测目标站点和回显服务，检查故障断开。记录协议、能否连通和是否符合期望，报告不含账号或真实 IP |

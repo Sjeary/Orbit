@@ -307,6 +307,12 @@ async def main():
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(output, encoding='utf-8')
+        for size, group in groups.items():
+            summary = group['summary']
+            fcp = summary['launch_to_fcp_ms']
+            print(f"{env['os']} {env['arch']} Chromium {env['chromium']} | {size} profiles | "
+                  f"FCP n={fcp['n']} p50={fcp['p50']} p95={fcp['p95']} ms | "
+                  f"close p50={summary['close_batch_ms']['p50']} ms")
     else:
         sys.stdout.write(output)
 
