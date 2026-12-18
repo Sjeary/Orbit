@@ -1,6 +1,6 @@
 {
   "name": "orbit-local-workspaces",
-  "version": "1.0.0-rc.2",
+  "version": "1.0.0-rc.3",
   "private": true,
   "description": "Local browser workspaces and per-profile network settings for Windows and macOS",
   "engines": { "node": ">=22.12" },

@@ -92,6 +92,39 @@ export function readSettings(raw, root) {
     }),
   };
 }
+// Preview and commit share normalization. Never include rejected raw inputs in replies.
+export function planRoutes(routes, { rows, text, scheme }) {
+  if (text !== undefined) {
+    if (typeof text !== 'string' || rows !== undefined || !['http', 'https', 'socks5'].includes(scheme))
+      fail('请检查导入内容和默认协议');
+    rows = text.split(/\r\n?|\n/).flatMap((raw, i) => {
+      if (!raw.trim()) return [];
+      const parts = raw.trim().split(/\s+/);
+      const address = parts.pop();
+      const endpoint = address.includes('://') ? address : scheme + '://' + address;
+      return [{ line: i + 1, name: parts.join(' '), endpoint }];
+    });
+  }
+  if (!Array.isArray(rows) || rows.length < 1 || rows.length > 100) fail('每次可导入 1–100 条代理');
+  const existing = new Set(routes.map((r) => r.endpoint));
+  const seen = new Map();
+  const items = rows.map((row, i) => {
+    const line = text === undefined ? i + 1 : row.line;
+    try {
+      const endpoint = normalizeProxy(row?.endpoint);
+      const name = field(row.name || endpoint.split('://')[1].slice(0, 64), '线路名称', 64);
+      if (existing.has(endpoint)) return { line, endpoint, status: 'existing' };
+      if (seen.has(endpoint)) return { line, endpoint, status: 'repeated', first: seen.get(endpoint) };
+      seen.set(endpoint, line);
+      return { line, name, endpoint, status: 'new' };
+    } catch (error) {
+      return { line, status: 'invalid', reason: error.message };
+    }
+  });
+  const invalid = items.filter((item) => item.status === 'invalid').length;
+  return { items, added: seen.size, invalid, duplicates: items.length - seen.size - invalid };
+}
+
 export function exportConfig(data) {
   const tagged = data.profiles.some((p) => p.tags?.length);
   const backup = {

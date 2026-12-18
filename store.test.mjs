@@ -487,3 +487,119 @@ test('Tags persist, merge uniquely, round-trip in v2 and keep untagged backups o
   await edit('replace', []);
   assert.equal((await store({ op: 'exportConfig', rev: s.rev })).backup.version, 1);
 });
+
+test('Route preview reports physical lines, separate duplicate types and all errors without writing', async (t) => {
+  const f = fixture(t), store = f.reopen();
+  const { rev } = await seed(store);
+  const before = readFileSync(f.file);
+  const args = { rev, scheme: 'https', text: `\n${a}\r\n新 名称 EXAMPLE.test:00443\n\nhttps://example.test:443\nhttp://user:secret@host:99\ninvalid` };
+  const plan = await store({ op: 'previewRoutes', ...args });
+  assert.deepEqual(plan.items.map((i) => [i.line, i.status]),
+    [[2, 'existing'], [3, 'new'], [5, 'repeated'], [6, 'invalid'], [7, 'invalid']]);
+  assert.equal(plan.items[2].first, 3);
+  assert.equal(plan.items[1].endpoint, 'https://example.test:443');
+  assert.equal(plan.items[1].name, '新 名称');
+  assert.equal(plan.invalid, 2);
+  assert.doesNotMatch(JSON.stringify(plan), /secret/);
+  await assert.rejects(store({ op: 'import', ...args }), /第 6 行/);
+  assert.deepEqual(readFileSync(f.file), before);
+  assert.deepEqual(f.probes, []);
+});
+
+test('Route preview is revision-bound, revalidated at commit and duplicate-only imports are no-ops', async (t) => {
+  const f = fixture(t), store = f.reopen();
+  const args = { rev: 0, text: 'localhost:7890\n[::1]:7890', scheme: 'socks5' };
+  const preview = await store({ op: 'previewRoutes', ...args });
+  assert.equal(existsSync(f.file), false);
+  const saved = await store({ op: 'import', ...args });
+  assert.deepEqual(saved.routes.map((r) => r.endpoint), preview.items.map((i) => i.endpoint));
+  await assert.rejects(store({ op: 'import', ...args }), /刷新/);
+  const duplicate = await store({ op: 'import', ...args, rev: saved.rev });
+  assert.equal(duplicate.rev, saved.rev);
+  for (const fields of [{ text: '\n' }, { text: 'localhost:7890\n'.repeat(101) }, { scheme: 'direct' }, { rows: [] }])
+    await assert.rejects(store({ op: 'previewRoutes', ...args, rev: saved.rev, ...fields }));
+});
+
+test('Undo and redo survive restart, retain IDs and current launch identity, and stay out of export', async (t) => {
+  const f = fixture(t);
+  f.adapter.verifyBrowser = async () => ({ name: 'Chrome', recheck() {} });
+  let store = f.reopen();
+  const s = await seed(store, 2), ids = s.profiles.map((p) => p.id);
+  const edited = await store({ op: 'batchEdit', rev: s.rev, ids, group: '新分组', tagMode: 'add',
+    tags: ['新'], urls: ['https://example.com/'], assignments: ids.map((id) => ({ id, route: s.routes[1].id })) });
+  const started = await store({ op: 'start', rev: edited.rev, ids: [ids[1]] });
+  const before = readFileSync(f.file);
+  for (const op of ['previewRecovery', 'recover']) await assert.rejects(store({ op, rev: started.rev }), /关闭/);
+  assert.deepEqual(readFileSync(f.file), before);
+  f.live.clear();
+  store = f.reopen();
+  const preview = await store({ op: 'previewRecovery', rev: started.rev });
+  assert.equal(preview.changes.length, 2);
+  assert.deepEqual(readFileSync(f.file), before);
+  const { backup } = await store({ op: 'exportConfig', rev: started.rev });
+  assert.doesNotMatch(JSON.stringify(backup), /recovery|研究|paper|browserFamily/);
+  const undone = await store({ op: 'recover', rev: started.rev });
+  const actual = JSON.parse(readFileSync(f.file));
+  assert.equal(actual.profiles[1].pid, 3001);
+  assert.equal(undone.profiles[1].last, started.profiles[1].last);
+  assert.equal(undone.profiles[1].browserFamily, 'Chrome');
+  assert.deepEqual(undone.profiles[0], s.profiles[0]);
+  assert.equal(undone.recovery.redo, true);
+  const redone = await f.reopen()({ op: 'recover', rev: undone.rev });
+  assert.deepEqual(redone.profiles, started.profiles.map((p) => ({ ...p, running: false })));
+  assert.equal(redone.recovery.redo, false);
+});
+
+test('Recovery refuses changed or deleted original endpoints even after reopening', async (t) => {
+  for (const op of ['editRoute', 'dropRoute']) {
+    const f = fixture(t), store = f.reopen();
+    const s = await seed(store, 2), ids = s.profiles.map((p) => p.id);
+    const bound = await store({ op: 'bind', rev: s.rev, ids, route: s.routes[1].id });
+    const changed = await store({ op, id: s.routes[0].id, name: '新', endpoint: 'http://localhost:8888', rev: bound.rev });
+    const before = readFileSync(f.file);
+    await assert.rejects(f.reopen()({ op: 'recover', rev: changed.rev, confirmSystem: true }), /原代理/);
+    assert.deepEqual(readFileSync(f.file), before);
+  }
+});
+
+test('Recovery to system networking requires confirmation and cannot replay a stale preview', async (t) => {
+  const f = fixture(t), store = f.reopen();
+  const s = await seed(store);
+  const off = await store({ op: 'bind', ids: [s.profiles[0].id], route: '', rev: s.rev });
+  const back = await store({ op: 'recover', rev: off.rev });
+  assert.equal((await store({ op: 'previewRecovery', rev: back.rev })).system, 1);
+  await assert.rejects(store({ op: 'recover', rev: back.rev, confirmSystem: 'true' }), /跟随系统/);
+  const guard = await store({ op: 'networkGuard', rev: back.rev, enabled: true });
+  await assert.rejects(store({ op: 'recover', rev: back.rev, confirmSystem: true }), /刷新/);
+  const done = await store({ op: 'recover', rev: guard.rev, confirmSystem: true });
+  assert.equal(done.profiles[0].route, '');
+  assert.equal(done.requireExit, true);
+  await assert.rejects(store({ op: 'start', ids: [s.profiles[0].id], rev: done.rev }), /绑定代理/);
+});
+
+test('Only the latest real edit is reversible, including archive, and its record can be cleared', async (t) => {
+  const f = fixture(t), store = f.reopen();
+  const s = await seed(store), id = s.profiles[0].id;
+  const renamed = await store({ op: 'save', ...profile, id, name: '新版', route: s.routes[0].id, rev: s.rev });
+  const same = await store({ op: 'bind', ids: [id], route: s.routes[0].id, rev: renamed.rev });
+  assert.deepEqual((await store({ op: 'previewRecovery', rev: same.rev })).changes, [{ id, values: { name: profile.name } }]);
+  const archived = await store({ op: 'archive', ids: [id], rev: same.rev });
+  const undone = await store({ op: 'recover', rev: archived.rev });
+  assert.deepEqual(undone.profiles, renamed.profiles);
+  const cleared = await store({ op: 'clearRecovery', rev: undone.rev });
+  await assert.rejects(f.reopen()({ op: 'recover', rev: cleared.rev }), /没有可恢复/);
+});
+
+test('Corrupt undo metadata cannot inject process data, unsafe URLs or duplicate profile targets', async (t) => {
+  const f = fixture(t), store = f.reopen();
+  const s = await seed(store, 2), id = s.profiles[0].id;
+  const raw = JSON.parse(readFileSync(f.file));
+  for (const values of [{ pid: 123 }, { browserFamily: 'Edge' }, { urls: ['file:///secret'] }, { tags: [null] }, { route: 'missing' }]) {
+    raw.recovery = { at: 1, redo: false, items: [{ id, values }] };
+    writeFileSync(f.file, JSON.stringify(raw));
+    assert.equal((await f.reopen()({ op: 'state' })).recovery, undefined);
+  }
+  raw.recovery.items = Array(2).fill({ id, values: { name: 'duplicate' } });
+  writeFileSync(f.file, JSON.stringify(raw));
+  await assert.rejects(f.reopen()({ op: 'recover', rev: s.rev }), /没有可恢复/);
+});

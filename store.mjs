@@ -5,6 +5,7 @@ import { normalizeProxy, checkProxy, findBrowser, launch, waitForBrowserStart } 
 import { windowAction } from './lifecycle.mjs';
 import { verifyBrowser } from './trust.mjs';
 import { discoverLocal } from './discovery.mjs';
+import { planRecovery, readRecovery, rememberChanges } from './recovery.mjs';
 import { verifyProxy } from './verify.mjs';
 import {
   browsers,
@@ -12,6 +13,7 @@ import {
   fail,
   field,
   planImport,
+  planRoutes,
   normalizeTags,
   readSettings,
   settings,
@@ -57,10 +59,9 @@ export function openStore(base, adapter = {}) {
   let previous = existsSync(file) ? readFileSync(file, 'utf8') : null;
   if (previous === null && existsSync(file + '.prev'))
     fail('主配置已缺失，请检查 orbit.json.prev 后再恢复');
-  let data = readSettings(
-    previous === null ? { v: 1, rev: 0, profiles: [], routes: [] } : JSON.parse(previous),
-    root,
-  );
+  const raw = previous === null ? { v: 1, rev: 0, profiles: [], routes: [] } : JSON.parse(previous);
+  let data = readSettings(raw, root);
+  data.recovery = readRecovery(raw.recovery, data.profiles, root);
   const browserFor = (choice) => adapter.browser || detect(choice);
   let browser = browserFor(data.browserChoice);
   const isRunning = (p) => Boolean(p.pid && running(p.pid));
@@ -83,6 +84,9 @@ export function openStore(base, adapter = {}) {
       browserChoice: data.browserChoice,
       requireExit: data.requireExit,
       events: data.events,
+      recovery: data.recovery && {
+        at: data.recovery.at, redo: data.recovery.redo, count: data.recovery.items.length,
+      },
       templates: data.templates,
       routes: data.routes,
       profiles: data.profiles.map(({ pid, ...p }) => ({ ...p, running: isRunning({ pid }) })),
@@ -233,7 +237,16 @@ export function openStore(base, adapter = {}) {
     const next = structuredClone(data);
     let message = '',
       nextBrowser = browser;
-    if (op === 'previewConfig' || op === 'importConfig') {
+    if (op === 'previewRecovery' || op === 'recover') {
+      const plan = planRecovery(next, isRunning);
+      if (op === 'previewRecovery') return plan;
+      if (plan.system && args.confirmSystem !== true) fail('请确认恢复为跟随系统网络');
+      rememberChanges(data, next, plan.changes.map((c) => c.id), !data.recovery.redo);
+      message = (data.recovery.redo ? '已重做 ' : '已撤销 ') + plan.changes.length + ' 个环境的修改';
+    } else if (op === 'clearRecovery') {
+      delete next.recovery;
+      message = '已清除本机撤销记录';
+    } else if (op === 'previewConfig' || op === 'importConfig') {
       const { added, summary } = planImport(data, args.backup, root);
       for (const k of ['routes', 'profiles', 'templates']) next[k] = next[k].concat(added[k]);
       if (Buffer.byteLength(JSON.stringify(next)) > MAX_CONFIG - 512)
@@ -270,24 +283,15 @@ export function openStore(base, adapter = {}) {
       if (i < 0) fail('模板不存在');
       next.templates.splice(i, 1);
       message = '已删除模板，之前创建的环境不变';
-    } else if (op === 'import') {
-      if (!Array.isArray(args.rows) || args.rows.length < 1 || args.rows.length > 100)
-        fail('每次可导入 1–100 条代理');
-      const endpoints = new Set(next.routes.map((r) => r.endpoint));
-      let added = 0;
-      for (const [index, r] of args.rows.entries()) {
-        try {
-          const endpoint = normalizeProxy(r?.endpoint);
-          if (endpoints.has(endpoint)) continue;
-          const name = field(r.name || endpoint.split('://')[1].slice(0, 64), '线路名称', 64);
-          next.routes.push({ id: randomUUID(), name, endpoint });
-          endpoints.add(endpoint);
-          added++;
-        } catch (e) {
-          fail('第 ' + (index + 1) + ' 行未通过，整批未保存。' + e.message);
-        }
-      }
-      message = '已添加 ' + added + ' 条线路，跳过 ' + (args.rows.length - added) + ' 条重复地址';
+    } else if (op === 'previewRoutes' || op === 'import') {
+      const plan = planRoutes(data.routes, args);
+      if (op === 'previewRoutes') return plan;
+      const bad = plan.items.find((item) => item.status === 'invalid');
+      if (bad) fail('第 ' + bad.line + ' 行未通过，整批未保存。' + bad.reason);
+      for (const { name, endpoint, status } of plan.items)
+        if (status === 'new') next.routes.push({ id: randomUUID(), name, endpoint });
+      message = '已添加 ' + plan.added + ' 条线路，跳过 ' + plan.duplicates + ' 条重复地址';
+      if (!plan.added) return { ...view(), message };
     } else if (op === 'editRoute') {
       const route = routeFor(args.id);
       if (data.profiles.some((p) => p.route === route.id && isRunning(p)))
@@ -368,6 +372,8 @@ export function openStore(base, adapter = {}) {
         message = op === 'archive' ? '已归档，浏览器数据保留在本机' : '已恢复环境';
       }
     } else fail('未知操作');
+    if (op === 'save' && args.id) rememberChanges(data, next, [args.id]);
+    if (['batchEdit', 'bind', 'archive', 'restore'].includes(op)) rememberChanges(data, next, args.ids);
     commit(next, message);
     browser = nextBrowser;
     return { ...view(), message };

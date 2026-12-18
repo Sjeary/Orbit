@@ -115,7 +115,7 @@ let busy = false,
   formRev;
 const picked = new Set(),
   results = new Map();
-const detached = new Set(['browserTrust', 'discoverLocal', 'check', 'verify', 'previewConfig', 'exportConfig']);
+const detached = new Set(['browserTrust', 'discoverLocal', 'check', 'verify', 'previewConfig', 'exportConfig', 'previewRoutes', 'previewRecovery']);
 const errorMessage = (e) => e?.message || '操作失败，请重试';
 function toast(msg, bad = false) {
   const n = $('notice');
@@ -248,7 +248,7 @@ function draw() {
     proxy: '添加有权使用的网络端点，查看哪些环境正在使用这些线路。',
     templates: '把常用的一组网站保存为模板，创建环境时可修改启动页和网络。',
     bin: '归档保留浏览器资料和网络设置，恢复后可以继续使用。',
-    backup: '导出一份配置文件，或在本机创建一组新的环境副本。',
+    backup: '撤销最近一次环境修改，或通过配置文件创建独立副本。',
     settings: '管理本机浏览器偏好，查看近期操作和运行信息。',
   }[tab];
   $('primary').innerHTML =
@@ -342,7 +342,14 @@ function templateView() {
   ${state.templates.length ? `<div class="grid">${state.templates.map((t) => render(t, t.id, true)).join('')}</div>` : `<div class="callout">${icon('saveTemplate')}<span>在工作环境列表点击书签图标，即可把分组和启动页另存为模板。</span>${btn('newTemplate', '创建模板', 'link')}</div>`}`;
 }
 function backupView() {
+  const entry = state.recovery;
+  const title = entry?.redo ? '重做' : '撤销';
   $('content').innerHTML = `<section class="grid">
+  <article class="panel card">${icon('time')}<h2>最近一次环境修改</h2>
+    <p>可撤销编辑、换绑和归档操作。只保留最近一步，重启后仍可用。不会改动浏览器资料。</p>
+    ${entry ? `<p>${date(entry.at)} · 涉及 ${entry.count} 个环境</p>
+      ${btn('previewRecovery', '预览' + title)} ${btn('clearRecovery', '清除记录', 'link')}`
+      : '<p>暂无可撤销的修改</p>'}</article>
   <article class="panel card">${icon('export')}<h2>导出配置</h2>
     <p>保存本机的环境、代理与自定义模板，方便在另一台设备上恢复配置。</p>
     <dl>${[
@@ -807,6 +814,68 @@ async function openFile(file) {
   );
 }
 
+async function previewRecovery() {
+  const { changes, system } = await send('previewRecovery');
+  const title = state.recovery.redo ? '重做' : '撤销';
+  const names = { name: '名称', group: '分组', urls: '启动页', route: '网络', tags: '标签', archived: '归档' };
+  const display = (key, value) => {
+    if (key === 'route') return value ? routeName(value) + ' · ' + routeMap.get(value).endpoint : '跟随系统';
+    if (key === 'archived') return value ? '已归档' : '未归档';
+    return Array.isArray(value) ? value.join('、') || '无' : value;
+  };
+  const lines = changes.map(({ id, values }) => {
+    const p = profiles.get(id);
+    const details = Object.entries(values).map(([key, value]) =>
+      `<div>${names[key]} · ${clean(display(key, p[key]))} → <strong>${clean(display(key, value))}</strong></div>`);
+    return `<li><b>${clean(p.name)}</b>${details.join('')}</li>`;
+  });
+  dialog('预览' + title, `<p>涉及 ${changes.length} 个环境。箭头右侧是${title}后的设置。</p>
+    <ul class="review-list">${lines.join('')}</ul>
+    ${system ? `<div class="pool-list"><label><input type="checkbox" name="system" required>我确认将 ${system} 个环境切换为跟随系统，可能直接联网</label></div>` : ''}`,
+    '确认' + title, (fields) => change('recover', { rev: formRev, confirmSystem: fields.system === 'on' }));
+}
+function importRoutes() {
+  let reviewed;
+  dialog('添加代理',
+    `${btn('discoverLocal', '从本机导入', '', '', 'local')}<p>每行一个已授权的代理地址，名称可省略，用空格分隔。一次最多 100 条。</p>
+    <label>未写协议时使用<select name="scheme"><option value="http">HTTP</option><option value="https">HTTPS</option><option value="socks5">SOCKS5</option></select></label>
+    <label>每行一个 主机:端口 或完整地址<textarea rows="5" name="rows" required spellcheck="false" placeholder="本机 A http://127.0.0.1:7890&#10;本机 B socks5://127.0.0.1:1080"></textarea></label>
+    <p>仅支持免认证地址，请勿输入密码或订阅链接。预览只核对格式和重复项，不会连接代理。</p>
+    <div id="routePlan" aria-live="polite"></div>`, '预览导入', async (fields) => {
+      const args = { text: fields.rows, scheme: fields.scheme, rev: formRev };
+      if (reviewed === JSON.stringify(args)) {
+        const r = await send('import', args);
+        switchTo('proxy');
+        toast(r.message);
+        return;
+      }
+      const plan = await send('previewRoutes', args);
+      if (form.rows.value !== args.text || form.scheme.value !== args.scheme) return false;
+      const lines = plan.items.map(({ line, status, name, endpoint, first, reason }) => {
+        const label = { new: '新增', existing: '库中已有', repeated: `与第 ${first} 行重复`, invalid: '需修改' }[status];
+        const detail = reason || [name, endpoint].filter(Boolean).join(' · ');
+        return `<li class="${reason ? 'bad' : ''}"><b>第 ${line} 行 · ${label}</b><div>${clean(detail)}</div></li>`;
+      });
+      $('routePlan').innerHTML = `<p>新增 ${plan.added} 条 · 重复 ${plan.duplicates} 条 · 错误 ${plan.invalid} 条</p>
+        <ul class="review-list">${lines.join('')}</ul>`;
+      if (plan.invalid) $('warning').textContent = '请修改第 ' + plan.items.filter((i) => i.reason).map((i) => i.line).join('、') + ' 行，整批尚未保存';
+      else if (!plan.added) $('warning').textContent = '全部地址已存在，无需导入';
+      else {
+        reviewed = JSON.stringify(args);
+        submit.textContent = `确认导入 ${plan.added} 条`;
+      }
+      $('modal').scrollTop = $('modal').scrollHeight;
+      return false;
+    });
+  const form = $('edit');
+  const submit = form.querySelector('[type=submit]');
+  for (const input of [form.rows, form.scheme]) input.oninput = () => {
+    reviewed = undefined;
+    $('routePlan').replaceChildren();
+    $('warning').textContent = '';
+    submit.textContent = '预览导入';
+  };
+}
 async function action(op, id) {
   const p = profiles.get(id),
     route = routeMap.get(id);
@@ -924,30 +993,13 @@ async function action(op, id) {
         },
       );
     }
+    case 'previewRecovery':
+      return previewRecovery();
+    case 'clearRecovery':
+      return dialog('清除撤销记录', '<p>清除后无法再撤销或重做这一步。当前环境保持不变，磁盘上的上一版配置可能仍包含历史值。</p>',
+        '确认清除', () => change('clearRecovery', { rev: formRev }));
     case 'import':
-      return dialog(
-        '添加代理',
-        `${btn('discoverLocal', '从本机导入', '', '', 'local')}<p>只添加你有权使用的端点。每行填写一项，名称与地址用空格分隔。相同地址自动跳过。</p>
-      <label>未写协议时使用<select name="scheme"><option value="http">HTTP</option><option value="https">HTTPS</option><option value="socks5">SOCKS5</option></select></label>
-      <label>每行一个 主机:端口 或完整地址<textarea rows="6" name="rows" required spellcheck="false" placeholder="本机 A http://127.0.0.1:7890&#10;本机 B socks5://127.0.0.1:1080"></textarea></label>
-      <p>示例端口需由你自己的代理软件提供。仅支持免认证地址，请勿输入密码或订阅链接。</p>`,
-        '导入',
-        async (fields) => {
-          const rows = fields.rows
-            .split(/\r?\n/)
-            .map((s) => s.trim())
-            .filter(Boolean)
-            .map((line) => {
-              const parts = line.split(/\s+/);
-              const raw = parts.pop();
-              const endpoint = raw.includes('://') ? raw : fields.scheme + '://' + raw;
-              return { name: parts.join(' '), endpoint };
-            });
-          const r = await send('import', { rev: formRev, rows });
-          switchTo('proxy');
-          toast(r.message || '已导入线路');
-        },
-      );
+      return importRoutes();
     case 'editRoute':
       return dialog(
         '编辑代理',
@@ -1070,7 +1122,7 @@ $('edit').onsubmit = (e) => {
     submit.disabled = true;
     $('warning').textContent = '';
     try {
-      await fn(Object.fromEntries(new FormData($('edit'))));
+      if (await fn(Object.fromEntries(new FormData($('edit')))) === false) return;
       if (fn === editAction && $('modal').open) $('modal').close();
     } finally {
       submit.disabled = false;

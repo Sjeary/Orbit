@@ -51,7 +51,19 @@ def exercise(folder, command, expected, home, *, windows_launcher=False):
             backup = api(op="exportConfig",rev=created["rev"])["backup"]
             require(len(backup["profiles"]) == 2, "Failed to back up")
             require((home / "orbit.json").is_file(), "Data folder not respected")
-            print("PASS", expected, state["platform"], "loopback, panel, creation, disk and backup")
+            source = dict(scheme="http", text="QA 127.0.0.1:7890\n\n127.0.0.1:7890")
+            plan = api(op="previewRoutes", rev=created["rev"], **source)
+            require(plan["added"] == 1 and plan["items"][1]["line"] == 3, "Bad route preview")
+            added = api(op="import", rev=created["rev"], **source)
+            ids = [p["id"] for p in created["profiles"]]
+            bound = api(op="bind", rev=added["rev"], ids=ids, route=added["routes"][0]["id"])
+            preview = api(op="previewRecovery", rev=bound["rev"])
+            require(preview["system"] == 2, "Missing system network warning")
+            undone = api(op="recover", rev=bound["rev"], confirmSystem=True)
+            require(undone["profiles"] == created["profiles"], "Unexpected state after undo")
+            redone = api(op="recover", rev=undone["rev"])
+            require(redone["profiles"] == bound["profiles"], "Unexpected state after redo")
+            print("PASS", expected, state["platform"], "loopback, panel, creation, disk, backup, proxy preview, undo and redo")
         finally:
             if windows_launcher and proc.poll() is None:
                 # cmd.exe waits for Node. Terminate only the tree of our test shell,

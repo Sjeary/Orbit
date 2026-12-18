@@ -6,8 +6,14 @@ import { join } from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
-import { serve } from '../server.mjs';
-import { findBrowser } from '../runtime.mjs';
+import { pathToFileURL } from 'node:url';
+
+// With --packaged use the app next to the extracted runtime, never the checkout.
+const base = process.argv.includes('--packaged')
+  ? new URL('../app/', pathToFileURL(process.execPath))
+  : new URL('../', import.meta.url);
+const { serve } = await import(new URL('server.mjs', base));
+const { findBrowser } = await import(new URL('runtime.mjs', base));
 
 const choice = process.argv[2];
 if (process.platform !== 'win32' || !['chrome', 'edge'].includes(choice) || process.env.ORBIT_BROWSER || !findBrowser(choice))
@@ -51,7 +57,7 @@ async function api(op, fields = {}) {
   });
   const body = await res.json();
   assert.ok(res.ok, body.error);
-  rev = body.rev;
+  rev = body.rev ?? rev;
   return body;
 }
 async function waitFor(check, message) {
@@ -104,6 +110,14 @@ try {
   console.log('PASS', choice, 'scoped close and re-open on B with A cookie and localStorage');
   await close(ids);
   console.log('PASS', choice, 'native batch close');
+  const preview = await api('previewRecovery');
+  assert.deepEqual(preview.changes, [{ id: ids[0], values: { route: routes[0].id } }]);
+  await api('recover');
+  await api('start', { ids: [ids[0]] });
+  await waitFor(() => receipts.length >= 4, 'Missing page acknowledgement after undo');
+  assert.deepEqual(receipts[3], ['A', '/receipt/A/qa=A', 'qa=A']);
+  await close([ids[0]]);
+  console.log('PASS', choice, 'undo restored route A with original cookie and localStorage');
 } finally {
   let running = (await api('state')).profiles.filter((p) => p.running);
   if (running.length) {
