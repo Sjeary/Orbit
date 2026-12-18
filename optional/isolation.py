@@ -4,18 +4,17 @@ import json
 import subprocess
 import tempfile
 import threading
+import sys
 from contextlib import ExitStack
 from pathlib import Path
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from playwright.sync_api import sync_playwright, Error as BrowserError
 
 module = Path(__file__).resolve().parents[1] / 'runtime.mjs'
 
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *_):
-        pass
-    def do_CONNECT(self):
-        self.send_error(502)
+sys.path.insert(0, str(module.parent / 'perf'))
+from loopback import TestProxy, LocalHandler
+
+class Handler(LocalHandler):
     def do_GET(self):
         if not self.headers.get('Host','').startswith('orbit.test:'):
             self.send_error(502)
@@ -30,7 +29,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 def serve(tag, stack):
-    service=ThreadingHTTPServer(('127.0.0.1',0), Handler)
+    service=TestProxy(('127.0.0.1',0), Handler)
     service.tag=tag
     service.requests=[]
     service.url='http://127.0.0.1:'+str(service.server_port)
@@ -102,8 +101,7 @@ with tempfile.TemporaryDirectory(prefix='orbit-smoke-') as tmp, sync_playwright(
     a.close()
     a,ap=new_browser(adir,A)
     nav(ap,['A','test=A','A'],'A-restore')
-    A.shutdown()
-    A.server_close()
+    A.disconnect()
     try:
         ap.goto(url+'?stage=failed-A')
     except BrowserError as err:
@@ -113,6 +111,7 @@ with tempfile.TemporaryDirectory(prefix='orbit-smoke-') as tmp, sync_playwright(
         raise AssertionError('Expected a proxy failure')
     nav(bp,['B','test=B','B'],'B-while-A-broken')
     assert direct.requests==[],direct.requests
+    assert not any('failed-A' in path for path, _ in A.requests+B.requests)
     print('DIRECT requests',direct.requests)
     print('A requests',A.requests)
     print('B requests',B.requests)

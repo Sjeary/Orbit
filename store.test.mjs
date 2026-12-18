@@ -338,3 +338,152 @@ test('Batch prevalidation rejects duplicates, missing profiles and over-capacity
   }
   assert.equal(f.calls.length, 0);
 });
+
+test('Batch editing maps by profile ID and commits once, preserving profile identity across restarts', async (t) => {
+  const f = fixture(t), store = f.reopen();
+  const s = await seed(store, 3);
+  const ids = s.profiles.map((p) => p.id);
+  const routes = [s.routes[1].id, '', s.routes[0].id];
+  const urls = ['https://example.org/project'];
+  const result = await store({
+    op: 'batchEdit', rev: s.rev, ids: [...ids].reverse(), group: '项目', urls,
+    assignments: ids.map((id, i) => ({ id, route: routes[i] })).reverse(),
+  });
+  assert.equal(result.rev, s.rev + 1);
+  const saved = await f.reopen()({ op: 'state' });
+  assert.deepEqual(saved.profiles, s.profiles.map((p, i) => ({ ...p, group: '项目', urls, route: routes[i] })));
+  const cleared = await store({ op: 'batchEdit', rev: result.rev, ids, urls: [] });
+  assert.deepEqual(cleared.profiles, saved.profiles.map((p) => ({ ...p, urls: [] })));
+});
+
+test('Invalid assignments, URL, group, stale edits and mixed running or archived selections cannot partially apply', async (t) => {
+  const f = fixture(t), store = f.reopen();
+  const s = await seed(store, 2);
+  const ids = s.profiles.map((p) => p.id);
+  const request = { op: 'batchEdit', rev: s.rev, ids };
+  const first = { id: ids[0], route: '' };
+  const before = readFileSync(f.file);
+  for (const fields of [
+    {}, { group: ' ' }, { group: null }, { urls: ['file:///foo'] }, { urls: null },
+    { group: '新组', assignments: [first] }, { assignments: [first, first] },
+    { assignments: [first, { id: ids[1], route: 'unknown' }] },
+    { group: '新组', rev: 0 }, { group: '新组', ids: [ids[0], ids[0]] },
+  ]) await assert.rejects(store({ ...request, ...fields }));
+  assert.deepEqual(readFileSync(f.file), before);
+  const started = await store({ op: 'start', ids: [ids[0]], rev: s.rev });
+  await assert.rejects(store({ ...request, rev: started.rev, group: '不能改' }), /关闭/);
+  f.live.clear();
+  const archived = await store({ op: 'archive', ids: [ids[1]], rev: started.rev });
+  await assert.rejects(store({ ...request, rev: archived.rev, group: '不能改' }), /归档/);
+  assert.deepEqual((await store({ op: 'state' })).profiles.map((p) => p.group), ['研究', '研究']);
+});
+
+test('Exit guard persists locally, rechecks every launch, blocks system routes and never exports the policy or IP', async (t) => {
+  const f = fixture(t), checked = [];
+  f.adapter.verify = async (endpoint) => {
+    checked.push(endpoint);
+    if (endpoint === b || checked.length > 2) throw Error('验证失败');
+    return { ip: '192.0.2.99', level: 'http', ms: 1 };
+  };
+  const store = f.reopen();
+  const s = await seed(store, 3);
+  assert.equal(s.requireExit, false);
+  const ids = s.profiles.map((p) => p.id);
+  const bound = await store({ op: 'batchEdit', rev: s.rev, ids,
+    assignments: ids.map((id, i) => ({ id, route: s.routes[i]?.id || '' })) });
+  await assert.rejects(store({ op: 'networkGuard', rev: bound.rev, enabled: 'false' }));
+  const enabled = await store({ op: 'networkGuard', rev: bound.rev, enabled: true });
+  const second = f.reopen();
+  const result = await second({ op: 'startMany', rev: enabled.rev, ids });
+  assert.equal(result.requireExit, true);
+  assert.deepEqual(result.results.map((r) => r.ok), [true, false, false]);
+  assert.deepEqual(checked, [a, b]);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].endpoint, a);
+  assert.deepEqual(f.probes, []);
+  f.live.clear();
+  await assert.rejects(second({ op: 'start', rev: result.rev, ids: [ids[0]] }), /验证失败/);
+  await assert.rejects(second({ op: 'start', rev: result.rev, ids: [ids[2]] }), /绑定代理/);
+  assert.deepEqual(checked, [a, b, a]);
+  assert.equal(f.calls.length, 1);
+  const { backup } = await second({ op: 'exportConfig', rev: result.rev });
+  assert.ok(!Object.hasOwn(backup, 'requireExit'));
+  assert.doesNotMatch(readFileSync(f.file, 'utf8'), /192\.0\.2\.99/);
+  const disabled = await second({ op: 'networkGuard', rev: result.rev, enabled: false });
+  await second({ op: 'start', rev: disabled.rev, ids: [ids[0]] });
+  assert.deepEqual(f.probes, [a]);
+});
+
+test('Malformed persisted exit policy cannot silently fall back to basic checks', async (t) => {
+  const f = fixture(t);
+  await seed(f.reopen());
+  const data = JSON.parse(readFileSync(f.file));
+  writeFileSync(f.file, JSON.stringify({ ...data, requireExit: null }));
+  assert.throws(f.reopen, /保护设置/);
+});
+
+test('Trust errors block proxy and launch, file replacement during preflight blocks spawn', async (t) => {
+  const f = fixture(t);
+  let blocked = true;
+  f.adapter.verifyBrowser = async () => {
+    if (blocked) throw Error('签名不符');
+    return { name: 'Chrome', recheck: () => { throw Error('文件变化'); } };
+  };
+  const store = f.reopen(), s = await seed(store);
+  const start = { op: 'start', rev: s.rev, ids: [s.profiles[0].id] };
+  await assert.rejects(store(start), /签名/);
+  assert.deepEqual(f.probes, []);
+  blocked = false;
+  await assert.rejects(store(start), /文件变化/);
+  assert.deepEqual(f.probes, [a]);
+  assert.equal(f.calls.length, 0);
+});
+
+test('Verified browser family survives restart and prevents cross-engine writes to the same profile', async (t) => {
+  const f = fixture(t);
+  let name = 'Chrome';
+  f.adapter.verifyBrowser = async () => ({ name, recheck: () => {} });
+  const store = f.reopen(), s = await seed(store);
+  const ids = [s.profiles[0].id];
+  const started = await store({ op: 'start', rev: s.rev, ids });
+  f.live.clear();
+  const reopened = f.reopen();
+  const saved = (await reopened({ op: 'state' })).profiles[0];
+  assert.equal(saved.browserFamily, 'Chrome');
+  name = 'Edge';
+  await assert.rejects(reopened({ op: 'start', rev: started.rev, ids }), /切回原浏览器/);
+  assert.equal(f.calls.length, 1);
+  const exported = await reopened({ op: 'exportConfig', rev: started.rev });
+  assert.ok(!Object.hasOwn(exported.backup.profiles[0], 'browserFamily'));
+  const copy = await reopened({ op: 'save', rev: started.rev, ...profile, name: '新环境' });
+  const result = await reopened({ op: 'start', rev: copy.rev, ids: [copy.profiles[1].id] });
+  assert.deepEqual(result.profiles.map((p) => p.browserFamily), ['Chrome', 'Edge']);
+});
+
+test('Tags persist, merge uniquely, round-trip in v2 and keep untagged backups on v1', async (t) => {
+  const f = fixture(t), store = f.reopen();
+  let s = await seed(store, 2);
+  const ids = s.profiles.map((p) => p.id);
+  const edit = async (tagMode, tags, selection = ids) => {
+    s = await store({ op: 'batchEdit', rev: s.rev, ids: selection, tagMode, tags });
+  };
+  assert.equal((await store({ op: 'exportConfig', rev: s.rev })).backup.version, 1);
+  await edit('add', ['课题', '常用', '课题']);
+  await edit('add', ['常用', '收藏'], [ids[0]]);
+  await edit('remove', ['常用']);
+  assert.deepEqual(s.profiles.map((p) => p.tags), [['课题', '收藏'], ['课题']]);
+  const { backup } = await store({ op: 'exportConfig', rev: s.rev });
+  assert.equal(backup.version, 2);
+  const copy = await fixture(t).reopen()({ op: 'importConfig', rev: 0, backup });
+  assert.deepEqual(copy.profiles.map((p) => p.tags), s.profiles.map((p) => p.tags));
+  assert.deepEqual((await f.reopen()({ op: 'state' })).profiles, s.profiles);
+  for (const invalid of [null, 'not an array', ['a,b'], ['x'.repeat(25)], [42], ['\n']]) {
+    backup.profiles[0].tags = invalid;
+    await assert.rejects(store({ op: 'importConfig', rev: s.rev, backup }));
+  }
+  await edit('replace', Array.from({ length: 12 }, (_, i) => 'tag' + i), [ids[1]]);
+  await assert.rejects(edit('add', ['extra']), /12/);
+  assert.deepEqual((await store({ op: 'state' })).profiles, s.profiles);
+  await edit('replace', []);
+  assert.equal((await store({ op: 'exportConfig', rev: s.rev })).backup.version, 1);
+});

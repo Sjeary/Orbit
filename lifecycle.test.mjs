@@ -204,11 +204,21 @@ if (process.platform === 'darwin' || process.platform === 'win32') {
     assert.match(await bridge.windowAction({ ...req, action: 'focus' }), /请求/);
     answer = 'multiple';
     await assert.rejects(bridge.windowAction(req), /唯一/);
+    answer = process.platform === 'win32' ? 'modal:173' : 'modal';
+    await assert.rejects(bridge.windowAction(req), /弹窗/);
+    if (process.platform === 'win32') {
+      answer = 'dismiss';
+      const popup = { ...req, action: 'dismiss' };
+      assert.match(await bridge.windowAction(popup), /关闭弹窗/);
+      await assert.rejects(bridge.windowAction(popup), /手动/);
+    }
     answer = 'denied';
     await assert.rejects(bridge.windowAction(req), /系统未接受/);
     answer = 'close';
     assert.match(await bridge.windowAction(req), /关闭请求/);
-    assert.deepEqual(requests.map((row) => row[1]), ['focus', 'close', 'close', 'close']);
+    assert.deepEqual(requests.map((row) => row[1]), [
+      'focus', 'close', 'close', ...(process.platform === 'win32' ? ['dismiss'] : []), 'close', 'close',
+    ]);
     const code = requests[0][0];
     assert.ok(requests.every(([script]) => script === code));
     assert.ok(!code.includes(dir));

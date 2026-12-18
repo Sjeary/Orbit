@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { openStore, version } from './store.mjs';
 import { MAX_CONFIG } from './config.mjs';
+import { verifyBrowser } from './trust.mjs';
 import { findBrowser } from './runtime.mjs';
 
 export async function serve(base, options = {}) {
@@ -92,7 +93,7 @@ export async function serve(base, options = {}) {
     app.close();
     throw error;
   }
-  return { app, origin, url: origin + '/#' + secret };
+  return { app, origin, url: origin + '/#' + secret, handleState: () => handle({ op: 'state' }) };
 }
 
 if (
@@ -104,7 +105,7 @@ if (
     const base = process.env.ORBIT_HOME
       ? resolve(process.env.ORBIT_HOME)
       : join(homedir(), '.orbit-workspaces');
-    const { url } = await serve(base);
+    const { url, handleState } = await serve(base);
     console.log(
       '\nOrbit  ·  本机环境管理  /  v' +
         version +
@@ -112,8 +113,15 @@ if (
         url +
         '\n\n按 Ctrl+C 关闭管理端。退出前请先在浏览器中关闭工作环境。\n',
     );
-    const browser = findBrowser();
-    if (browser && !process.argv.includes('--no-open')) {
+    const browser = findBrowser((await handleState()).browserChoice);
+    if (browser && !process.argv.includes('--no-open')) await openPanel(browser, url);
+    async function openPanel(browser, url) {
+      try {
+        await verifyBrowser(browser);
+      } catch (error) {
+        console.error(error.message + '。管理端仍在运行，可用受信任的浏览器手动打开上方本机链接。');
+        return;
+      }
       const opener = spawn(browser.path, ['--new-window', url], { shell: false, stdio: 'ignore' });
       opener.on('error', () => console.log('未能打开管理页，请复制上方地址。'));
       opener.unref();

@@ -94,7 +94,7 @@ def extras(target, version):
     note = f"""Orbit {version}   ·   {platform}
 
 1. 使用系统解压工具完整解压 ZIP，保留 app 和 runtime 两个目录。
-2. 请先安装 Chrome、Edge 或 Chromium 浏览器。这个便携包含 Node.js {NODE}，不必另装 Node 或 npm。
+2. Windows 建议安装官方 Chrome 或 Edge，macOS 另支持 Chromium。这个便携包含 Node.js {NODE}，不必另装 Node 或 npm。
 3. 双击 {start}。终端保持打开，管理面板在浏览器中显示。
 4. 没有自动打开时，请在本机浏览器打开终端显示的完整链接。链接含本次访问密钥，请勿转发。
 5. 首次建议先试用两个空白环境。退出时先关工作环境，再回到终端按 Ctrl+C 停止管理端。

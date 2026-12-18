@@ -96,7 +96,7 @@ def main():
         start = launcher(args.target)
         if host == "windows":
             shell = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
-            command = [str(shell), "/d", "/v:off", "/c", start, "--no-open"]
+            command = [str(shell), "/d", "/v:off", "/c", ".\\" + start, "--no-open"]
         else:
             command = [str(root / start), "--no-open"]
         exercise(root, command, version, temp / "启动 脚本", windows_launcher=host == "windows")

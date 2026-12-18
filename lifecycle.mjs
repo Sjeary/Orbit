@@ -84,6 +84,7 @@ async function command(path, args, extra = {}) {
 // formed from names, paths, URLs or browser arguments.
 const winBridge = String.raw`
 $ErrorActionPreference = "Stop"
+$env:PSModulePath = $PSHOME + '\Modules'
 $targetId = [int]$env:ORBIT_WINDOW_ID
 $proc = [System.Diagnostics.Process]::GetProcessById($targetId)
 $null = $proc.Handle
@@ -103,6 +104,8 @@ public static class OrbitWindow {
   [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr mem);
   [DllImport("user32.dll")] static extern bool EnumWindows(Callback visit, IntPtr state);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint command);
+  [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
@@ -112,6 +115,8 @@ public static class OrbitWindow {
   static bool Owned(IntPtr h, int pid) {
     uint owner;
     if (!IsWindowVisible(h) || GetWindowThreadProcessId(h, out owner) == 0 || owner != pid) return false;
+    // Owned popups (tooltips, menus) are not independent workspace windows.
+    if (GetWindow(h, 4) != IntPtr.Zero) return false; // GW_OWNER
     var cls = new StringBuilder(128);
     return GetClassName(h, cls, 128) > 0 && cls.ToString() == "Chrome_WidgetWin_1";
   }
@@ -141,6 +146,17 @@ public static class OrbitWindow {
     if (windows.Count != 1) return "multiple";
     IntPtr w = windows[0];
     if (proc.HasExited || !Owned(w,proc.Id)) return "unknown";
+    if (!IsWindowEnabled(w)) {
+      IntPtr popup = GetWindow(w, 6); // GW_ENABLEDPOPUP
+      uint owner;
+      if (popup == IntPtr.Zero || popup == w || !IsWindowVisible(popup) || !IsWindowEnabled(popup)
+          || GetWindow(popup, 4) != w || GetWindowThreadProcessId(popup, out owner) == 0
+          || owner != proc.Id || proc.HasExited) return "unknown";
+      if (action != "dismiss") return "modal:" + popup.ToInt64();
+      if (popup.ToInt64().ToString() != Environment.GetEnvironmentVariable("ORBIT_EXPECTED_POPUP")) return "unknown";
+      return PostMessage(popup,0x0010,IntPtr.Zero,IntPtr.Zero) ? "dismiss" : "denied";
+    }
+    if (action == "dismiss") return "unknown";
     if (action == "close") return PostMessage(w,0x0010,IntPtr.Zero,IntPtr.Zero) ? "close" : "denied";
     if (action != "focus") return "unknown";
     if (IsIconic(w)) ShowWindowAsync(w,9);
@@ -155,7 +171,11 @@ async function windows(record, action) {
   const root = process.env.SystemRoot;
   if (!root || !/^[A-Z]:\\[^:*?"<>|\x00-\x1f]+$/i.test(root) || resolve(root) !== root) return 'unknown';
   const path = join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  return command(path, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', winBridge], {
+  const expected = record.popup;
+  delete record.popup;
+  if (action === 'dismiss' && (!expected || Date.now() > expected.expires)) return 'unknown';
+  const result = await command(path, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', winBridge], {
+    ORBIT_EXPECTED_POPUP: expected?.handle || '',
     ORBIT_WINDOW_ID: String(record.pid),
     ORBIT_WINDOW_PARENT: String(process.pid),
     ORBIT_WINDOW_BINARY: record.realFile,
@@ -163,6 +183,11 @@ async function windows(record, action) {
     ORBIT_WINDOW_DIR: record.dir,
     ORBIT_WINDOW_ACTION: action,
   });
+  if (/^modal:\d+$/.test(result)) {
+    record.popup = { handle: result.slice(6), expires: Date.now() + 60000 };
+    return 'modal';
+  }
+  return result;
 }
 
 // Focus uses the specific NSRunningApplication instance. Closing requires an
@@ -275,7 +300,8 @@ async function x11(record, action) {
 
 export async function windowAction(request) {
   const { action, pid, dir, browser } = request ?? {};
-  if (action !== 'focus' && action !== 'close') throw new Error('仅支持聚焦或请求关闭窗口');
+  if (action !== 'focus' && action !== 'close' && !(action === 'dismiss' && process.platform === 'win32'))
+    throw new Error('仅支持聚焦或请求关闭窗口及其弹窗');
   const manual = action === 'focus' ? '请手动切换到目标窗口' : '请在浏览器中手动关闭目标窗口';
   const record = managed.get(pid);
   if (
@@ -298,10 +324,16 @@ export async function windowAction(request) {
   } catch {
     throw new Error('系统窗口工具不可用或权限不足，' + manual);
   }
+  if (action === 'dismiss' && result === action) return '已请求关闭弹窗，请确认后重试原操作';
   if (result === action)
     return action === 'focus'
       ? '已请求将该环境切换到前台'
       : '已向该窗口发送关闭请求，请在浏览器中处理保存提示并等待退出';
+  if (result === 'modal') {
+    const error = new Error('请先在浏览器中处理弹窗，再重试窗口操作');
+    error.canDismiss = process.platform === 'win32' && !!record.popup;
+    throw error;
+  }
   if (result === 'multiple') throw new Error('无法唯一确定环境窗口，' + manual);
   if (result === 'manual') throw new Error('当前桌面不支持此窗口操作，' + manual);
   if (result === 'denied') throw new Error('系统未接受窗口请求，' + manual);

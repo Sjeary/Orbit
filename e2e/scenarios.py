@@ -258,7 +258,7 @@ class Workflows:
         self.confirm.click()
         expect(self.row("项目 01 (2)")).to_contain_text("运行中")
         self.nav("settings")
-        self.page.locator("#choice").select_option(value="chromium")
+        self.page.locator("#choice").select_option(value="edge")
         with self.exchange("browser") as rejected:
             self.op("browser").click()
         assert rejected.value.status == 400
@@ -273,12 +273,12 @@ class Workflows:
         assert not any(p["running"] for p in state["profiles"])
         self.passed("running-only filter and confirmed batch close")
         self.nav("settings")
-        self.page.locator("#choice").select_option(value="chromium")
+        self.page.locator("#choice").select_option(value="edge")
         with self.exchange("browser") as saved:
             self.op("browser").click()
         assert saved.value.ok
         state = saved.value.json()
-        assert state["browserChoice"] == "chromium"
+        assert state["browserChoice"] == "edge"
         assert state["events"]
         assert all(
             marker not in entry["text"]
@@ -287,7 +287,7 @@ class Workflows:
         )
         self.page.reload()
         self.nav("settings")
-        expect(self.page.locator("#choice")).to_have_value("chromium")
+        expect(self.page.locator("#choice")).to_have_value("edge")
         self.passed("browser preference guard and redacted activity history")
 
     def pagination(self):
@@ -306,6 +306,116 @@ class Workflows:
         self.nav("env")
         self.passed("page size and filter reset on 26 additional profiles")
 
+    def batch_network(self):
+        self.nav("proxy")
+        self.op("import", self.page.locator("#primary")).click()
+        self.modal.locator('[name="scheme"]').select_option("socks5")
+        self.modal.locator('[name="rows"]').fill("测试备用 127.0.0.1:16003")
+        state = self.submit("import")
+        assert state["routes"][-1]["endpoint"] == "socks5://127.0.0.1:16003"
+        before = len(self.clicks("verify"))
+        self.op("verifyPage").click()
+        self.op("cancel", self.modal).first.click()
+        assert len(self.clicks("verify")) == before
+        self.op("verifyPage").click()
+        self.confirm.click()
+        expect(self.row("测试备用")).to_contain_text("共 2 条线路")
+        assert len(self.clicks("verify")) == before + 3
+        self.page.locator("#status").select_option("bad")
+        expect(self.rows).to_have_count(1)
+        self.page.locator("#status").select_option("shared")
+        expect(self.rows).to_have_count(2)
+        self.snap("exit-checks")
+        self.passed("bare endpoint import, batch verification consent, failure and shared exit filters")
+        self.nav("env")
+        self.page.locator("#group").select_option("分页")
+        for name in ("页码 01", "页码 02"):
+            self.row(name).locator(".rowbox").check()
+        self.op("next").click()
+        self.row("页码 26").locator(".rowbox").check()
+        self.op("batchEdit").click()
+        self.modal.locator('[name="group"]').fill("新项目")
+        self.page.locator("#tagMode").select_option("add")
+        self.modal.locator('[name="tags"]').fill("科研，常用,科研")
+        self.page.locator("#pagesMode").select_option("replace")
+        self.modal.locator('[name="urls"]').fill("https://example.org/project")
+        self.page.locator("#allocation").select_option("spread")
+        self.confirm.click()
+        expect(self.modal.locator("#warning")).to_contain_text("选择线路")
+        self.op("verifiedPool").click()
+        expect(self.page.locator("#assignments")).to_contain_text("测试备用")
+        self.snap("allocation")
+        changed = self.submit("batchEdit")
+        profiles = [p for p in changed["profiles"] if p["group"] == "新项目"]
+        assert [p["name"] for p in profiles] == ["页码 01", "页码 02", "页码 26"]
+        assert all(p["urls"] == ["https://example.org/project"] for p in profiles)
+        assert [p["route"] for p in profiles] == [state["routes"][i]["id"] for i in [0, 2, 0]]
+        self.passed("cross-page group, URL and verified proxy assignment with preview")
+        assert all(p["tags"] == ["科研", "常用"] for p in profiles)
+        self.nav("env")
+        self.page.locator("#tag").select_option("常用")
+        expect(self.rows).to_have_count(3)
+        self.op("edit", self.row("页码 01")).click()
+        self.modal.locator('[name="tags"]').fill('独立, <b>文字</b>')
+        self.submit("save")
+        self.page.reload()
+        self.page.locator("#query").fill("独立")
+        expect(self.rows).to_have_count(1)
+        expect(self.rows).to_contain_text("<b>文字</b>")
+        self.passed("tag changes persist and support exact filtering, search and safe rendering")
+        self.nav("settings")
+        self.op("networkGuard").click()
+        expect(self.modal).to_contain_text("api.ipify.org")
+        assert self.submit("networkGuard")["requireExit"]
+        self.page.reload()
+        expect(self.page.locator("#advice")).to_contain_text("启动保护已开启")
+        self.page.locator("#group").select_option("分页")
+        launches = len(self.clicks("launch"))
+        self.op("start", self.row("页码 03")).click()
+        expect(self.page.locator("#notice")).to_contain_text("先绑定代理")
+        assert len(self.clicks("launch")) == launches
+        self.page.locator("#group").select_option("新项目")
+        with self.exchange("start") as started:
+            self.op("start", self.row("页码 02")).click()
+        assert started.value.ok
+        assert self.clicks("verify")[-1]["endpoint"] == state["routes"][2]["endpoint"]
+        assert self.clicks("launch")[-1]["profile"] == profiles[1]["id"]
+        self.passed("persisted startup guard blocks unbound profiles and verifies bound routes again")
+
+    def popup(self):
+        row = self.row("页码 02")
+        for confirm in (False, True):
+            self.op("focus", row).click()
+            self.op("dismiss", self.modal).click()
+            expect(self.modal).to_contain_text("页码 02")
+            if not confirm:
+                self.op("cancel", self.modal).first.click()
+                assert not self.clicks("dismiss")
+            else:
+                result = self.submit("dismiss")
+                assert result["results"][0]["ok"]
+                assert len(self.clicks("dismiss")) == 1
+        expect(row).to_contain_text("运行中")
+        self.op("close", row).click()
+        assert self.submit("close")["results"][0]["ok"]
+        self.passed("modal close requires separate confirmation and leaves the workspace open")
+
+    def discover(self):
+        self.nav("proxy")
+        for accept in (False, True):
+            self.op("import", self.page.locator("#primary")).click()
+            self.op("discoverLocal").click()
+            expect(self.modal).to_contain_text("16004")
+            expect(self.modal.locator('input[type="checkbox"]')).to_have_count(1)
+            if not accept:
+                self.op("cancel", self.modal).first.click()
+                expect(self.rows).to_have_count(3)
+            else:
+                state = self.submit("import")
+                assert len(state["routes"]) == 4
+                assert state["routes"][-1]["endpoint"] == "http://127.0.0.1:16004"
+        self.passed("local proxy preview excludes duplicates and only saves after confirmation")
+
     def run(self):
         self.start()
         self.routes()
@@ -318,3 +428,6 @@ class Workflows:
         self.batch_and_preferences()
         self.narrow()
         self.pagination()
+        self.batch_network()
+        self.popup()
+        self.discover()

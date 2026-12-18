@@ -4,7 +4,7 @@ import asyncio
 from contextlib import AsyncExitStack, ExitStack
 from functools import partial
 from hashlib import sha256
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from loopback import LocalHandler, TestProxy
 from importlib.metadata import version
 import json
 import math
@@ -52,14 +52,8 @@ def elapsed(start):
     return round((perf_counter() - start) * 1000, 2)
 
 
-class LocalPage(BaseHTTPRequestHandler):
+class LocalPage(LocalHandler):
     """Every endpoint serves the same bytes, never forwarding any request."""
-    def log_message(self, *_):
-        pass
-
-    def do_CONNECT(self):
-        self.send_error(502)
-
     def do_GET(self):
         if (not self.headers.get('Host', '').startswith('orbit.test:')
                 or urlsplit(self.path).path != '/bench'):
@@ -76,7 +70,7 @@ class LocalPage(BaseHTTPRequestHandler):
 
 
 def serve(stack, tag):
-    server = ThreadingHTTPServer(('127.0.0.1', 0), LocalPage)
+    server = TestProxy(('127.0.0.1', 0), LocalPage)
     server.hits = 0
     server.tag = tag
     threading.Thread(target=partial(server.serve_forever, poll_interval=0.02), daemon=True).start()
@@ -236,8 +230,7 @@ async def cohort(pw, size, fault_check):
             async with AsyncExitStack() as resources:
                 batch = await open_all(resources, False)
                 await together(*(check_state(page, i) for i, (_, page, _) in enumerate(batch)))
-                servers[0].shutdown()
-                servers[0].server_close()
+                servers[0].disconnect()
                 try:
                     await batch[0][1].goto(url+'?offline', timeout=10000)
                 except BrowserError as exc:

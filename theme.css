@@ -359,7 +359,8 @@ small,
   padding-left: 38px;
   width: clamp(226px, 20vw, 330px);
 }
-#group {
+#group,
+#tag {
   max-width: 160px;
 }
 #batch {
@@ -921,6 +922,7 @@ textarea {
     width: 100%;
   }
   #group,
+  #tag,
   #status {
     flex: 1;
     max-width: 100%;
@@ -1071,4 +1073,67 @@ textarea {
   button {
     transition: none;
   }
+}
+
+.pool-list,
+.assignment-list {
+  max-height: 190px;
+  margin-top: 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.pool-list label,
+.assignment-list > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 9px 12px;
+  font-size: 13px;
+}
+.pool-list label + label,
+.assignment-list > div + div {
+  border-top: 1px solid var(--line);
+}
+.pool-list label:has(:checked) {
+  background: var(--blue);
+}
+.pool-list input[type='checkbox'] {
+  flex: none;
+  margin: 0;
+}
+.assignment-list > div {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+}
+.assignment-list span {
+  color: var(--dim);
+}
+#pool button {
+  padding: 5px 9px;
+  font-size: 13px;
+}
+.pool-list small {
+  display: block;
+  margin-top: 2px;
+}
+#edit h3 {
+  margin-top: 18px;
+  font-size: 14px;
+}
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+.tags span {
+  color: var(--accent);
+  background: var(--blue);
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }

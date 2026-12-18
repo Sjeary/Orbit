@@ -3,6 +3,8 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, lstatSy
 import { join, resolve } from 'node:path';
 import { normalizeProxy, checkProxy, findBrowser, launch, waitForBrowserStart } from './runtime.mjs';
 import { windowAction } from './lifecycle.mjs';
+import { verifyBrowser } from './trust.mjs';
+import { discoverLocal } from './discovery.mjs';
 import { verifyProxy } from './verify.mjs';
 import {
   browsers,
@@ -10,6 +12,7 @@ import {
   fail,
   field,
   planImport,
+  normalizeTags,
   readSettings,
   settings,
   MAX_CONFIG,
@@ -46,6 +49,7 @@ export function openStore(base, adapter = {}) {
   const test = adapter.check || checkProxy;
   const verify = adapter.verify || verifyProxy;
   const spawn = adapter.launch || launch;
+  const inspect = adapter.verifyBrowser || (adapter.launch ? async () => null : verifyBrowser);
   const operate = adapter.windowAction || windowAction;
   const detect = adapter.findBrowser || findBrowser;
   const running = adapter.alive || alive;
@@ -74,8 +78,10 @@ export function openStore(base, adapter = {}) {
       rev: data.rev,
       version,
       browser: browser?.name || '',
+      chromiumPin: !!process.env.ORBIT_CHROMIUM_SHA256,
       platform: process.platform + ' / ' + process.arch,
       browserChoice: data.browserChoice,
+      requireExit: data.requireExit,
       events: data.events,
       templates: data.templates,
       routes: data.routes,
@@ -95,13 +101,19 @@ export function openStore(base, adapter = {}) {
   function sameVersion(rev) {
     if (rev !== data.rev) fail('另一窗口刚更新了配置，请刷新后重试');
   }
-  async function launchOne(p) {
+  async function launchOne(p, trust) {
     if (isRunning(p)) fail('请先关闭该环境，避免重复启动');
     if (p.archived) fail('归档环境请先恢复');
+    if (p.browserFamily && p.browserFamily !== trust?.name)
+      fail('此环境之前使用 ' + p.browserFamily + '，请在设置中切回原浏览器，或复制配置创建新环境');
     const endpoint = p.route === '' ? null : routeFor(p.route).endpoint;
-    if (endpoint) await test(endpoint);
+    if (data.requireExit) {
+      if (!endpoint) fail('启动保护已开启，请先绑定代理线路');
+      await verify(endpoint);
+    } else if (endpoint) await test(endpoint);
     const dir = join(root, 'profiles', p.id);
     privateDir(dir);
+    trust?.recheck();
     const child = spawn({ browser, dir, urls: p.urls, endpoint });
     try {
       await waitForBrowserStart(child);
@@ -109,6 +121,7 @@ export function openStore(base, adapter = {}) {
       fail(error.message.includes('浏览器') ? error.message : '无法启动浏览器，请检查浏览器路径和权限');
     }
     child.unref();
+    if (trust) p.browserFamily = trust.name;
     p.pid = child.pid;
     p.last = Date.now();
   }
@@ -120,6 +133,7 @@ export function openStore(base, adapter = {}) {
     if (!browser) fail('未检测到浏览器，请设置 ORBIT_BROWSER');
     if (Buffer.byteLength(JSON.stringify(data)) > MAX_CONFIG - 4096)
       fail('配置接近容量上限，请先精简配置再启动');
+    const trust = await inspect(browser);
     privateDir(join(root, 'profiles'));
     const results = [];
     for (let i = 0; i < args.ids.length; i += 3) {
@@ -128,7 +142,7 @@ export function openStore(base, adapter = {}) {
       const replies = await Promise.all(
         wave.map(async (p) => {
           try {
-            await launchOne(p);
+            await launchOne(p, trust);
             return { id: p.id, ok: true, message: '已请求启动' };
           } catch (e) {
             if (single) throw e;
@@ -147,7 +161,7 @@ export function openStore(base, adapter = {}) {
           const p = wave.find((p) => p.id === item.id);
           Object.assign(
             data.profiles.find((old) => old.id === p.id),
-            { pid: p.pid, last: p.last },
+            { pid: p.pid, last: p.last, browserFamily: p.browserFamily },
           );
         }
         fail('浏览器已启动，但进程状态保存失败。后续启动已停止，请检查磁盘并手动确认已开窗口');
@@ -160,6 +174,17 @@ export function openStore(base, adapter = {}) {
     if (op === 'state') return view();
     sameVersion(rev);
     if (op === 'start' || op === 'startMany') return startBatch(args, op === 'start');
+    if (op === 'browserTrust') {
+      if (!browser) fail('未检测到浏览器');
+      const trust = await inspect(browser);
+      if (!trust) fail('当前系统未启用浏览器签名检查');
+      const { name, publisher, version, pinned } = trust;
+      return { rev, name, publisher, version, pinned };
+    }
+    if (op === 'discoverLocal') {
+      const endpoints = await (adapter.discoverLocal || discoverLocal)();
+      return { rev, endpoints };
+    }
     if (op === 'exportConfig') return { backup: exportConfig(data) };
     if (op === 'check' || op === 'verify') {
       if (activeChecks >= 8) fail('正在检查的线路较多，请稍后再试');
@@ -173,10 +198,10 @@ export function openStore(base, adapter = {}) {
         --activeChecks;
       }
     }
-    if (op === 'focus' || op === 'close') {
+    if (op === 'focus' || op === 'close' || op === 'dismiss') {
       const list = idOnly(args);
       if (!browser) fail('未找到对应的浏览器，请手动操作');
-      if ((op === 'focus' && list.length !== 1) || list.length > 30)
+      if ((op !== 'close' && list.length !== 1) || list.length > 30)
         fail('请每次聚焦一个环境，或选择最多 30 个环境关闭');
       const results = [];
       for (const p of list) {
@@ -190,7 +215,7 @@ export function openStore(base, adapter = {}) {
           });
           results.push({ id: p.id, ok: true, message });
         } catch (error) {
-          results.push({ id: p.id, ok: false, message: error.message });
+          results.push({ id: p.id, ok: false, message: error.message, ...(error.canDismiss ? { canDismiss: true } : {}) });
         }
       }
       const failed = results.filter((r) => !r.ok);
@@ -222,6 +247,10 @@ export function openStore(base, adapter = {}) {
         ' 个模板和 ' +
         summary.routes +
         ' 条新线路';
+    } else if (op === 'networkGuard') {
+      if (typeof args.enabled !== 'boolean') fail('请选择启动网络保护状态');
+      next.requireExit = args.enabled;
+      message = args.enabled ? '已开启启动前出口验证' : '已恢复基础网络检查';
     } else if (op === 'browser') {
       if (!browsers.includes(args.choice)) fail('未知的浏览器选项');
       if (data.profiles.some(isRunning)) fail('请关闭所有工作环境后再切换浏览器');
@@ -279,6 +308,7 @@ export function openStore(base, adapter = {}) {
       message = '已移除线路';
     } else if (op === 'save') {
       const fields = settings({ ...args, group: args.group || '未分组' }, root);
+      if (!args.id || args.tags !== undefined) fields.tags = normalizeTags(args.tags);
       fields.route = args.route === '' ? '' : routeFor(args.route).id;
       if (args.id) {
         const p = next.profiles.find((p) => p.id === args.id);
@@ -297,13 +327,39 @@ export function openStore(base, adapter = {}) {
           });
       }
       message = args.id ? '已更新环境' : '已创建 ' + (args.count || 1) + ' 个独立环境';
-    } else if (['bind', 'archive', 'restore'].includes(op)) {
+    } else if (['bind', 'batchEdit', 'archive', 'restore'].includes(op)) {
       idOnly(args);
       const ids = new Set(args.ids);
       const list = next.profiles.filter((p) => ids.has(p.id));
       if (list.some(isRunning)) fail('请先在浏览器中关闭所选环境的所有窗口，再等待进程退出');
       if (list.some((p) => p.archived !== (op === 'restore'))) fail('环境已归档或已恢复，请刷新后重试');
-      if (op === 'bind') {
+      if (op === 'batchEdit') {
+        if (list.length > 100) fail('单次最多修改 100 个环境');
+        const { group, urls, assignments, tagMode } = args;
+        if (tagMode !== undefined && !['add', 'remove', 'replace'].includes(tagMode)) fail('标签操作无效');
+        const tags = normalizeTags(args.tags);
+        if (tagMode && tagMode !== 'replace' && !tags.length) fail('请填写需要增减的标签');
+        if (group === undefined && urls === undefined && assignments === undefined && !tagMode)
+          fail('请选择要修改的内容');
+        if (assignments !== undefined) {
+          if (!Array.isArray(assignments) || assignments.length !== list.length)
+            fail('每个环境都需要指定线路');
+          const routes = new Map(assignments.map((a) => [a?.id, a?.route]));
+          for (const p of list) {
+            const route = routes.get(p.id);
+            p.route = route === '' ? '' : routeFor(route).id;
+          }
+        }
+        if (group !== undefined) field(group, '分组', 32);
+        for (const p of list) {
+          if (tagMode === 'add') p.tags = normalizeTags([...p.tags, ...tags]);
+          if (tagMode === 'remove') p.tags = p.tags.filter((tag) => !tags.includes(tag));
+          if (tagMode === 'replace') p.tags = [...tags];
+          const fields = settings({ ...p, group: group ?? p.group, urls: urls === undefined ? p.urls : urls }, root);
+          Object.assign(p, fields);
+        }
+        message = '已批量更新 ' + list.length + ' 个环境';
+      } else if (op === 'bind') {
         const route = args.route === '' ? '' : routeFor(args.route).id;
         list.forEach((p) => (p.route = route));
         message = '已更新 ' + list.length + ' 个环境的网络';

@@ -12,12 +12,14 @@ if (!base || !basename(base).startsWith('orbit-e2e-') || readdirSync(base).lengt
 const record = (event) =>
   appendFileSync(join(base, 'fixture.jsonl'), JSON.stringify(event) + '\n', { mode: 0o600 });
 const active = new Map();
+const blocked = new Set();
 const working = 'http://127.0.0.1:16001';
 const broken = 'socks5://127.0.0.1:16002';
 let serial = 900000;
 const { app, url } = await serve(base, {
   browser: { name: 'Chromium (test)', path: process.execPath },
   alive: (pid) => active.has(pid),
+  discoverLocal: async () => [working, 'http://127.0.0.1:16004'],
   check: async (endpoint) => {
     record({ op: 'check', endpoint });
     if (endpoint === broken) throw Error('模拟线路离线');
@@ -26,7 +28,7 @@ const { app, url } = await serve(base, {
   },
   verify: async (endpoint) => {
     record({ op: 'verify', endpoint });
-    if (endpoint !== working) throw Error('非测试线路');
+    if (![working, 'socks5://127.0.0.1:16003'].includes(endpoint)) throw Error('非测试线路');
     return { ms: 15, level: 'http', ip: '192.0.2.17' };
   },
   launch: (opts) => {
@@ -35,6 +37,7 @@ const { app, url } = await serve(base, {
     child.pid = serial++;
     child.unref = () => {};
     active.set(child.pid, opts.dir);
+    if (opts.endpoint === 'socks5://127.0.0.1:16003') blocked.add(child.pid);
     record({
       op: 'launch',
       profile: basename(opts.dir),
@@ -45,6 +48,9 @@ const { app, url } = await serve(base, {
   },
   windowAction: async ({ pid, dir, action }) => {
     if (!active.has(pid) || active.get(pid) !== dir) throw Error('环境不匹配');
+    if (action === 'dismiss') {
+      if (!blocked.delete(pid)) throw Error('无弹窗');
+    } else if (blocked.has(pid)) throw Object.assign(Error('请先处理弹窗'), { canDismiss: true });
     if (action === 'close') active.delete(pid);
     record({ op: action, profile: basename(dir) });
     return action === 'close' ? '已关闭测试环境' : '已聚焦测试环境';

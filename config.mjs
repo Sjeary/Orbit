@@ -12,6 +12,17 @@ export function field(value, name, max = 48) {
     fail(name + '需要 1–' + max + ' 个字符');
   return value.trim();
 }
+export function normalizeTags(tags = []) {
+  if (!Array.isArray(tags) || tags.length > 24) fail('每个环境最多 12 个标签');
+  const values = new Set();
+  for (const raw of tags) {
+    const tag = field(raw, '标签', 24);
+    if (/[,，]/.test(tag)) fail('单个标签不能包含逗号');
+    values.add(tag);
+  }
+  if (values.size > 12) fail('每个环境最多 12 个标签');
+  return [...values];
+}
 export function settings(input, root) {
   const name = field(input.name, '名称');
   const group = field(input.group ?? '未分组', '分组', 32);
@@ -35,7 +46,8 @@ export function readSettings(raw, root) {
     !Array.isArray(raw.routes)
   )
     fail('配置文件损坏或版本不兼容，原件保持不变');
-  const { templates = [], events = [], browserChoice = 'auto' } = raw;
+  const { templates = [], events = [], browserChoice = 'auto', requireExit = false } = raw;
+  if (typeof requireExit !== 'boolean') fail('启动网络保护设置无效，已停止加载');
   if (!Array.isArray(templates) || !Array.isArray(events) || !browsers.includes(browserChoice))
     fail('配置中的偏好、模板或日志格式无效');
   const seen = new Set();
@@ -49,6 +61,7 @@ export function readSettings(raw, root) {
   const profiles = raw.profiles.map((p) => {
     if (p.route !== '' && !routeIds.has(p.route)) fail('绑定线路缺失，已停止加载，请从有效副本恢复');
     if (
+      (p.browserFamily !== undefined && !['Chrome', 'Edge', 'Chromium'].includes(p.browserFamily)) ||
       typeof p.archived !== 'boolean' ||
       (p.pid != null && (!Number.isSafeInteger(p.pid) || p.pid <= 0)) ||
       (p.last != null && !Number.isSafeInteger(p.last))
@@ -57,8 +70,10 @@ export function readSettings(raw, root) {
     return {
       id: p.id,
       ...settings(p, root),
+      tags: normalizeTags(p.tags),
       route: p.route,
       archived: p.archived,
+      ...(p.browserFamily ? { browserFamily: p.browserFamily } : {}),
       ...(p.pid ? { pid: p.pid } : {}),
       ...(p.last ? { last: p.last } : {}),
     };
@@ -70,6 +85,7 @@ export function readSettings(raw, root) {
     routes,
     templates: templates.map((t) => ({ id: t.id, ...settings(t, root) })),
     browserChoice,
+    requireExit,
     events: events.slice(0, 50).map((e) => {
       if (!Number.isSafeInteger(e.at)) fail('操作日志时间格式不正确');
       return { at: e.at, text: field(e.text, '操作', 100) };
@@ -77,10 +93,12 @@ export function readSettings(raw, root) {
   };
 }
 export function exportConfig(data) {
+  const tagged = data.profiles.some((p) => p.tags?.length);
   const backup = {
     format: 'orbit-config',
-    version: 1,
-    profiles: data.profiles.map(({ name, group, route, urls, archived }) => ({
+    version: tagged ? 2 : 1,
+    profiles: data.profiles.map(({ name, group, route, urls, archived, tags }) => ({
+      ...(tagged ? { tags: [...(tags || [])] } : {}),
       name,
       group,
       route,
@@ -124,7 +142,7 @@ export function planImport(data, input, root) {
   only(input, ['format', 'version', 'profiles', 'routes', 'templates']);
   if (
     input.format !== 'orbit-config' ||
-    input.version !== 1 ||
+    ![1, 2].includes(input.version) ||
     ![input.routes, input.profiles, input.templates].every(Array.isArray)
   )
     fail('该配置备份格式或版本不受支持');
@@ -148,7 +166,7 @@ export function planImport(data, input, root) {
   const profileName = nameAllocator(data.profiles),
     templateName = nameAllocator(data.templates);
   for (const p of input.profiles) {
-    only(p, ['name', 'group', 'urls', 'route', 'archived']);
+    only(p, ['name', 'group', 'urls', 'route', 'archived', ...(input.version === 2 ? ['tags'] : [])]);
     if (!mapping.has(p.route) || typeof p.archived !== 'boolean')
       fail('备份含无效的线路引用或归档状态，尚未导入');
     const fields = settings(p, root);
@@ -156,6 +174,7 @@ export function planImport(data, input, root) {
       id: randomUUID(),
       ...fields,
       name: profileName(fields.name),
+      tags: normalizeTags(p.tags),
       archived: p.archived,
       route: mapping.get(p.route),
     });
