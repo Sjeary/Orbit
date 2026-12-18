@@ -1,6 +1,7 @@
 """UI workflows. Mutations must originate in the page, not direct API calls."""
 
 import json
+import sys
 
 from playwright.sync_api import expect
 
@@ -275,6 +276,13 @@ class Workflows:
         self.page.locator("#status").select_option(value="on")
         expect(self.rows).to_have_count(2)
         self.page.locator("#all").check()
+        if sys.platform == "win32":
+            self.op("arrange").click()
+            self.modal.locator('[name="layout"]').select_option("columns")
+            arranged = self.submit("arrange")
+            assert len(arranged["results"]) == 2 and all(r["ok"] for r in arranged["results"])
+            self.passed("arrange only selected running environments")
+            self.page.locator("#all").check()
         self.op("close", self.page.locator("#batch")).click()
         state = self.submit("close")
         assert len(state["results"]) == 2 and all(r["ok"] for r in state["results"])
@@ -442,6 +450,78 @@ class Workflows:
                 assert state["routes"][-1]["endpoint"] == "http://127.0.0.1:16004"
         self.passed("local proxy preview excludes duplicates and only saves after confirmation")
 
+    def policies(self):
+        self.nav("proxy")
+        self.page.locator("#query").fill("16004")
+        self.op("routePolicy").click()
+        self.modal.locator('[name="group"]').fill("临时代理")
+        self.modal.locator('[name="expires"]').fill("2020-02-29")
+        saved = self.submit("routePolicy")
+        assert saved["routes"][-1]["group"] == "临时代理"
+        self.page.reload()
+        self.nav("proxy")
+        self.page.locator("#group").select_option("临时代理")
+        self.page.locator("#status").select_option("expired")
+        expect(self.rows).to_have_count(1)
+        expect(self.op("check", self.rows)).to_be_disabled()
+        self.op("editRoute", self.rows).click()
+        self.modal.locator('[name="expires"]').fill("")
+        self.modal.locator('[name="disabled"]').check()
+        self.submit("editRoute")
+        self.page.locator("#status").select_option("disabled")
+        expect(self.rows).to_have_count(1)
+        self.snap("expiry")
+        self.passed("proxy policy, grouping, expiry, disable, reload and filtering")
+        self.nav("proxy")
+        self.page.locator("#query").fill("16001")
+        # Exercise only the proxy interval. Leave native page timers and the Playwright clock alone.
+        self.page.evaluate("""() => {
+            const schedule = window.setInterval.bind(window), clear = window.clearInterval.bind(window);
+            window.setInterval = (fn, ms, ...args) => {
+                const id = schedule(fn, ms, ...args);
+                if (ms === 300000) window.qaMonitor = {id, fn};
+                return id;
+            };
+            window.clearInterval = id => {
+                if (window.qaMonitor?.id === id) window.qaMonitor = null;
+                clear(id);
+            };
+        }""")
+        checks = len(self.clicks("check"))
+        self.op("monitor").click()
+        self.confirm.click()
+        expect(self.op("monitor")).to_have_text("停止定时检查")
+        expect(self.rows).to_contain_text("TCP")
+        with self.exchange("check") as scheduled:
+            self.page.evaluate("() => window.qaMonitor.fn()")
+        assert scheduled.value.ok
+        expect(self.rows).to_contain_text("TCP")
+        self.op("monitor").click()
+        expect(self.op("monitor")).to_have_text("定时检查")
+        assert self.page.evaluate("() => window.qaMonitor === null")
+        assert len(self.clicks("check")) == checks + 2
+        self.passed("monitor checks only selected page and stops on request")
+        self.nav("env")
+        self.page.locator("#group").select_option("分页")
+        self.op("selectWorkspace").click()
+        expect(self.page.locator("#batch")).to_contain_text("已选 23 项")
+        self.passed("workspace selection includes all members of a filtered group")
+        self.nav("backup")
+        self.op("previewRecovery").click()
+        undone = self.submit("recover")
+        assert undone["recovery"]["redoCount"] == 1
+        self.op("otherRecovery").click()
+        expect(self.confirm).to_have_text("确认撤销")
+        self.modal.locator('[name="system"]').check()
+        second = self.submit("recover")
+        assert second["recovery"]["redoCount"] == 2
+        self.op("previewRecovery").click()
+        self.submit("recover")
+        self.op("otherRecovery").click()
+        expect(self.confirm).to_have_text("确认重做")
+        self.submit("recover")
+        self.passed("multi-step history supports explicit direction changes")
+
     def run(self):
         self.start()
         self.routes()
@@ -457,3 +537,4 @@ class Workflows:
         self.batch_network()
         self.popup()
         self.discover()
+        self.policies()

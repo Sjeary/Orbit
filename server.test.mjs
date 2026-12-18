@@ -15,11 +15,12 @@ function fixture(t) {
     }
     rmSync(root, { recursive: true, force: true });
   });
-  async function open() {
+  async function open(options = {}) {
     const instance = await serve(root, {
       browser: { name: 'Test browser' },
       check: () => assert.fail('Unexpected proxy check'),
       launch: () => assert.fail('Unexpected browser launch'),
+      ...options,
     });
     servers.push(instance.app);
     return instance;
@@ -161,4 +162,32 @@ test('Damaged settings fail closed, preserve the original bytes and release the 
   const result = await send(await open());
   assert.equal(result.status, 200);
   assert.equal(JSON.parse(result.text).rev, 2);
+});
+
+test('Tray exit is refused while checks are in flight, then seals the API against late commands', async (t) => {
+  let notify, finish;
+  const started = new Promise((resolve) => { notify = resolve; });
+  const pending = new Promise((resolve) => { finish = resolve; });
+  const instance = await fixture(t).open({ check: () => { notify(); return pending; } });
+  const added = await send(instance, { body: JSON.stringify({ op: 'import', rev: 0, rows: [{ endpoint: 'http://localhost:1111' }] }) });
+  const { rev, routes } = JSON.parse(added.text);
+  const probe = send(instance, { body: JSON.stringify({ op: 'check', rev, id: routes[0].id }) });
+  await started;
+  assert.equal(await instance.requestStop(), false);
+  finish({ ms: 1, level: 'tcp' });
+  assert.equal((await probe).status, 200);
+  assert.equal(await instance.requestStop(), true);
+  assert.equal((await send(instance)).status, 503);
+});
+
+test('Tray exit waits for active workspaces and leaves API usable after refusal', async (t) => {
+  const { open, file } = fixture(t);
+  const p = { id: '00000000-0000-4000-8000-000000000001', name: 'QA', route: '', urls: [], archived: false, pid: 4321 };
+  writeFileSync(file, JSON.stringify({ v: 1, rev: 1, profiles: [p], routes: [] }));
+  let running = true;
+  const instance = await open({ alive: () => running });
+  assert.equal(await instance.requestStop(), false);
+  assert.equal((await send(instance)).status, 200);
+  running = false;
+  assert.equal(await instance.requestStop(), true);
 });

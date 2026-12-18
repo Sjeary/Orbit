@@ -603,3 +603,123 @@ test('Corrupt undo metadata cannot inject process data, unsafe URLs or duplicate
   writeFileSync(f.file, JSON.stringify(raw));
   await assert.rejects(f.reopen()({ op: 'recover', rev: s.rev }), /没有可恢复/);
 });
+
+test('Policy batch persists, rejects invalid date/status and refuses partially active routes', async (t) => {
+  const f = fixture(t), store = f.reopen();
+  const s = await seed(store), ids = s.routes.map((r) => r.id), rev = s.rev;
+  const before = readFileSync(f.file);
+  for (const patch of [{ expires: '2025-02-29' }, { expires: '2025-2-02' }, { disabled: 'false' },
+    { group: '' }, { ids: [ids[1], 'missing'], group: 'X' }, { ids: [ids[1], ids[1]], group: 'X' }])
+    await assert.rejects(store({ op: 'routePolicy', ids, rev, ...patch }));
+  assert.deepEqual(readFileSync(f.file), before);
+  const updated = await store({ op: 'routePolicy', ids, rev, group: 'QA', expires: '2096-02-29' });
+  assert.deepEqual((await f.reopen()({ op: 'state' })).routes, updated.routes);
+  const active = await store({ op: 'start', ids: [s.profiles[0].id], rev: updated.rev });
+  await assert.rejects(store({ op: 'routePolicy', ids, rev: active.rev, disabled: true }), /关闭/);
+  assert.deepEqual((await store({ op: 'state' })).routes, updated.routes);
+});
+
+test('Expiry is inclusive, blocks checks, prevents midnight race and never falls back', async (t) => {
+  const f = fixture(t);
+  let day = '2026-12-17';
+  f.adapter.localDay = () => day;
+  let calls = 0;
+  f.adapter.check = async () => { calls++; day = '2026-12-18'; return { level: 'tcp' }; };
+  const store = f.reopen(), s = await seed(store), id = s.routes[0].id;
+  const policy = await store({ op: 'routePolicy', rev: s.rev, ids: [id], expires: day });
+  const start = { op: 'start', ids: [s.profiles[0].id], rev: policy.rev };
+  await assert.rejects(store(start), /过期/);
+  await assert.rejects(store(start), /过期/);
+  for (const op of ['check', 'verify']) await assert.rejects(store({ op, id, rev: policy.rev }), /过期/);
+  const disabled = await store({ op: 'routePolicy', ids: [id], rev: policy.rev, disabled: true, expires: '' });
+  await assert.rejects(store({ ...start, rev: disabled.rev }), /停用/);
+  assert.equal(calls, 1);
+  assert.equal(f.calls.length, 0);
+  const enabled = await store({ op: 'routePolicy', ids: [id], rev: disabled.rev, disabled: false, expires: day });
+  await store({ ...start, rev: enabled.rev });
+  assert.equal(f.calls[0].endpoint, a);
+});
+
+test('Backup v3 round-trips route policy and refuses to downgrade conflicting endpoints', async (t) => {
+  const store = fixture(t).reopen(), seedState = await seed(store);
+  const changed = await store({ op: 'routePolicy', ids: [seedState.routes[0].id], rev: seedState.rev,
+    group: '归档', disabled: true, expires: '2024-02-29' });
+  const { backup } = await store({ op: 'exportConfig', rev: changed.rev });
+  assert.equal(backup.version, 3);
+  const dest = fixture(t).reopen();
+  const imported = await dest({ op: 'importConfig', rev: 0, backup });
+  assert.equal(imported.routes[0].group, '归档');
+  assert.equal(imported.routes[0].expires, '2024-02-29');
+  assert.equal(imported.routes[0].disabled, true);
+  backup.routes[0].disabled = false;
+  await assert.rejects(dest({ op: 'importConfig', rev: imported.rev, backup }), /同地址/);
+  assert.equal((await dest({ op: 'state' })).rev, imported.rev);
+});
+
+test('History survives restart, limits to 20 steps and invalidates redo on branch', async (t) => {
+  const f = fixture(t);
+  let store = f.reopen(), s = await seed(store);
+  const ids = [s.profiles[0].id];
+  for (let i = 0; i < 24; i++) s = await store({ op: 'batchEdit', rev: s.rev, ids, group: 'g' + i });
+  assert.equal(s.recovery.undoCount, 20);
+  store = f.reopen();
+  for (let i = 0; i < 20; i++) s = await store({ op: 'recover', rev: s.rev, direction: 'undo' });
+  assert.equal(s.profiles[0].group, 'g3');
+  assert.equal(s.recovery.redoCount, 20);
+  await assert.rejects(store({ op: 'recover', rev: s.rev, direction: 'undo' }), /没有可恢复/);
+  store = f.reopen();
+  for (let i = 0; i < 2; i++) s = await store({ op: 'recover', rev: s.rev, direction: 'redo' });
+  assert.equal(s.profiles[0].group, 'g5');
+  const branched = await store({ op: 'batchEdit', ids, group: 'branch', rev: s.rev });
+  assert.equal(branched.recovery.redoCount, 0);
+  await assert.rejects(store({ op: 'recover', rev: branched.rev, direction: 'redo' }), /没有可恢复/);
+});
+
+test('Legacy one-step history migrates and upgrade snapshot preserves the old config bytes', async (t) => {
+  const f = fixture(t), s = await seed(f.reopen());
+  const old = JSON.parse(readFileSync(f.file));
+  delete old.history;
+  delete old.savedBy;
+  old.recovery = { at: 10, redo: false, items: [{ id: s.profiles[0].id, values: { group: '原分组' } }] };
+  writeFileSync(f.file, JSON.stringify(old));
+  const store = f.reopen();
+  const undone = await store({ op: 'recover', rev: s.rev });
+  assert.equal(undone.profiles[0].group, '原分组');
+  await store({ op: 'recover', rev: undone.rev });
+  assert.equal(readFileSync(f.file + '.before-' + s.version, 'utf8'), JSON.stringify(old));
+});
+
+test('Config recovery requires opt-in, validates previous state and preserves damaged bytes', async (t) => {
+  const f = fixture(t), s = await seed(f.reopen());
+  const restore = () => openStore(f.root, { ...f.adapter, restorePrevious: true });
+  assert.throws(restore, /正常/);
+  const good = readFileSync(f.file);
+  writeFileSync(f.file, '{broken');
+  writeFileSync(f.file + '.prev', 'broken');
+  assert.throws(restore);
+  writeFileSync(f.file + '.prev', good);
+  assert.throws(() => openStore(f.root, { ...f.adapter, offerRepair: true }), { code: 'ORBIT_REPAIR' });
+  assert.equal(readFileSync(f.file, 'utf8'), '{broken');
+  const recovered = await restore()({ op: 'state' });
+  assert.deepEqual(recovered.profiles, s.profiles);
+  const { readdirSync } = await import('node:fs');
+  const copy = readdirSync(f.root).find((n) => n.startsWith('orbit.json.damaged-'));
+  assert.equal(readFileSync(join(f.root, copy), 'utf8'), '{broken');
+  writeFileSync(f.file, '{"v":2}');
+  assert.throws(restore, /版本/);
+  writeFileSync(f.file + '.prev', JSON.stringify({ ...JSON.parse(good), profiles: [{ ...JSON.parse(good).profiles[0], pid: process.pid }] }));
+  writeFileSync(f.file, '{');
+  assert.throws(restore, /关闭/);
+});
+
+test('Arrangement derives slots, directories and PIDs, rejects stopped targets and arbitrary layouts', async (t) => {
+  const f = fixture(t), seen = [];
+  f.adapter.windowAction = async (request) => { seen.push(request); return 'ok'; };
+  const store = f.reopen(), s = await seed(store, 2), ids = s.profiles.map((p) => p.id);
+  const args = { op: 'arrange', layout: 'columns', ids, index: 80, pid: 1, count: 200, dir: 'other' };
+  await assert.rejects(store({ ...args, rev: s.rev }), /运行中/);
+  const active = await store({ op: 'startMany', rev: s.rev, ids });
+  await assert.rejects(store({ ...args, rev: active.rev, layout: 'unknown' }), /排列方式/);
+  await store({ ...args, rev: active.rev });
+  assert.deepEqual(seen.map((r) => [r.index, r.count, r.pid, r.dir]), ids.map((id, i) => [i, 2, 3001+i, f.profileDir(id)]));
+});

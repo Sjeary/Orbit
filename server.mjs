@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 import { openStore, version } from './store.mjs';
 import { MAX_CONFIG } from './config.mjs';
 import { verifyBrowser } from './trust.mjs';
@@ -27,7 +28,7 @@ export async function serve(base, options = {}) {
   ]);
   for (const [url, [mime, path]] of assets)
     assets.set(url, [mime, readFileSync(new URL(path, import.meta.url))]);
-  let handle;
+  let handle, pending = 0, stopping = false;
   const app = http.createServer({ requestTimeout: 10000, headersTimeout: 8000 }, async (req, res) => {
     const send = (status, data, type = 'application/json') => {
       res.writeHead(status, {
@@ -72,8 +73,11 @@ export async function serve(base, options = {}) {
         return send(400, { error: '请求格式无效' });
       if (bytes > 65536 && !['previewConfig', 'importConfig'].includes(command.op))
         return send(413, { error: '单次普通请求超过 64 KiB，请分批操作' });
-      const result = await handle(command);
-      send(200, result);
+      if (stopping) return send(503, { error: '管理端正在退出' });
+      pending++;
+      try {
+        send(200, await handle(command));
+      } finally { pending--; }
     } catch (e) {
       send(400, {
         error:
@@ -93,7 +97,17 @@ export async function serve(base, options = {}) {
     app.close();
     throw error;
   }
-  return { app, origin, url: origin + '/#' + secret, handleState: () => handle({ op: 'state' }) };
+  const handleState = () => handle({ op: 'state' });
+  async function requestStop() {
+    if (pending || stopping) return false;
+    stopping = true;
+    if ((await handleState()).profiles.some((p) => p.running)) {
+      stopping = false;
+      return false;
+    }
+    return true;
+  }
+  return { app, origin, url: origin + '/#' + secret, handleState, requestStop };
 }
 
 if (
@@ -105,8 +119,33 @@ if (
     const base = process.env.ORBIT_HOME
       ? resolve(process.env.ORBIT_HOME)
       : join(homedir(), '.orbit-workspaces');
-    const { url, handleState } = await serve(base);
-    console.log(
+    const desktop = process.argv.includes('--desktop');
+    const { app, url, handleState, requestStop } = await serve(base, {
+      offerRepair: desktop, restorePrevious: process.argv.includes('--restore-previous'),
+    });
+    if (desktop) {
+      // Private stdin from the tray. Never persist or pass the panel key on the tray command line.
+      const input = createInterface({ input: process.stdin });
+      console.log('ready');
+      let opening = false;
+      input.on('line', async (command) => {
+        if (command === 'stop') {
+          if (!(await requestStop())) return console.log('busy');
+          input.close();
+        } else if (command === 'open' && !opening) {
+          opening = true;
+          try {
+            const browser = findBrowser((await handleState()).browserChoice);
+            if (!browser) console.log('unavailable');
+            else await openPanel(browser, url);
+          } finally { opening = false; }
+        } else if (command === 'status') {
+          const state = await handleState();
+          console.log('running ' + state.profiles.filter((p) => p.running).length);
+        }
+      });
+      input.once('close', () => { process.stdin.pause(); app.close(); });
+    } else console.log(
       '\nOrbit  ·  本机环境管理  /  v' +
         version +
         '\n\n请保留此窗口。若未自动打开，请在浏览器中打开下面的本次访问链接，请勿转发。\n\n' +
@@ -114,22 +153,24 @@ if (
         '\n\n按 Ctrl+C 关闭管理端。退出前请先在浏览器中关闭工作环境。\n',
     );
     const browser = findBrowser((await handleState()).browserChoice);
-    if (browser && !process.argv.includes('--no-open')) await openPanel(browser, url);
+    if (!desktop && browser && !process.argv.includes('--no-open')) await openPanel(browser, url);
     async function openPanel(browser, url) {
       try {
-        await verifyBrowser(browser);
+        const verified = await verifyBrowser(browser);
+        verified?.recheck();
       } catch (error) {
+        if (desktop) return console.log('unavailable');
         console.error(error.message + '。管理端仍在运行，可用受信任的浏览器手动打开上方本机链接。');
         return;
       }
       const opener = spawn(browser.path, ['--new-window', url], { shell: false, stdio: 'ignore' });
-      opener.on('error', () => console.log('未能打开管理页，请复制上方地址。'));
+      opener.on('error', () => console.log(desktop ? 'unavailable' : '未能打开管理页，请复制上方地址。'));
       opener.unref();
     }
   } catch (e) {
     console.error(
       e.code === 'EADDRINUSE' ? '该数据目录的管理端已在运行，或本机端口被占用。请返回原窗口。' : e.message,
     );
-    process.exitCode = 1;
+    process.exitCode = e.code === 'ORBIT_REPAIR' ? 42 : 1;
   }
 }

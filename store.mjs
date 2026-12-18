@@ -5,7 +5,7 @@ import { normalizeProxy, checkProxy, findBrowser, launch, waitForBrowserStart } 
 import { windowAction } from './lifecycle.mjs';
 import { verifyBrowser } from './trust.mjs';
 import { discoverLocal } from './discovery.mjs';
-import { planRecovery, readRecovery, rememberChanges } from './recovery.mjs';
+import { planRecovery, loadHistory, historyView, rememberChanges } from './recovery.mjs';
 import { verifyProxy } from './verify.mjs';
 import {
   browsers,
@@ -14,6 +14,9 @@ import {
   field,
   planImport,
   planRoutes,
+  localDay,
+  routeFields,
+  requireRoute,
   normalizeTags,
   readSettings,
   settings,
@@ -44,10 +47,35 @@ function atomicWrite(file, text) {
     rmSync(tmp, { force: true });
   }
 }
+// Caller holds the management port. Refuse to roll a valid or newer config back silently.
+function repairSettings(root, file, current, confirmed) {
+  const backup = file + '.prev';
+  if (current !== null) {
+    let raw;
+    try { raw = JSON.parse(current); } catch { /* truncated JSON */ }
+    if (raw?.v !== undefined && raw.v !== 1) fail('请使用匹配的 Orbit 版本打开此配置');
+    if (raw) {
+      let valid = false;
+      try { readSettings(raw, root); valid = true; } catch { /* invalid schema */ }
+      if (valid) fail('主配置正常，已拒绝覆盖');
+    }
+  }
+  const stat = lstatSync(backup);
+  if (!stat.isFile() || stat.size > MAX_CONFIG) fail('上一版配置不可用');
+  const text = readFileSync(backup, 'utf8');
+  const prior = readSettings(JSON.parse(text), root);
+  if (prior.profiles.some((p) => p.pid && alive(p.pid))) fail('请先关闭之前打开的工作环境');
+  if (!confirmed) throw Object.assign(Error('主配置异常，可在关闭工作环境后恢复上一版配置'), { code: 'ORBIT_REPAIR' });
+  if (current !== null) writeFileSync(file + '.damaged-' + randomUUID(), readFileSync(file),
+    { flag: 'wx', mode: 0o600, flush: true });
+  atomicWrite(file, text);
+  return text;
+}
 export function openStore(base, adapter = {}) {
   const root = resolve(base),
     file = join(root, 'orbit.json');
   privateDir(root);
+  const today = adapter.localDay || localDay;
   const test = adapter.check || checkProxy;
   const verify = adapter.verify || verifyProxy;
   const spawn = adapter.launch || launch;
@@ -57,11 +85,18 @@ export function openStore(base, adapter = {}) {
   const running = adapter.alive || alive;
   if (existsSync(file) && !lstatSync(file).isFile()) fail('配置文件不能是链接或目录');
   let previous = existsSync(file) ? readFileSync(file, 'utf8') : null;
-  if (previous === null && existsSync(file + '.prev'))
-    fail('主配置已缺失，请检查 orbit.json.prev 后再恢复');
-  const raw = previous === null ? { v: 1, rev: 0, profiles: [], routes: [] } : JSON.parse(previous);
-  let data = readSettings(raw, root);
-  data.recovery = readRecovery(raw.recovery, data.profiles, root);
+  if (adapter.restorePrevious) previous = repairSettings(root, file, previous, true);
+  let raw, data;
+  try {
+    if (previous === null && existsSync(file + '.prev')) fail('主配置已缺失，请检查 orbit.json.prev 后再恢复');
+    raw = previous === null ? { v: 1, rev: 0, profiles: [], routes: [] } : JSON.parse(previous);
+    data = readSettings(raw, root);
+  } catch (error) {
+    if (adapter.offerRepair && existsSync(file + '.prev')) repairSettings(root, file, previous, false);
+    throw error;
+  }
+  let upgradePending = previous !== null && raw.savedBy !== version;
+  data.history = loadHistory(raw, data.profiles, root);
   const browserFor = (choice) => adapter.browser || detect(choice);
   let browser = browserFor(data.browserChoice);
   const isRunning = (p) => Boolean(p.pid && running(p.pid));
@@ -78,15 +113,14 @@ export function openStore(base, adapter = {}) {
     return structuredClone({
       rev: data.rev,
       version,
+      today: today(),
       browser: browser?.name || '',
       chromiumPin: !!process.env.ORBIT_CHROMIUM_SHA256,
       platform: process.platform + ' / ' + process.arch,
       browserChoice: data.browserChoice,
       requireExit: data.requireExit,
       events: data.events,
-      recovery: data.recovery && {
-        at: data.recovery.at, redo: data.recovery.redo, count: data.recovery.items.length,
-      },
+      recovery: historyView(data.history),
       templates: data.templates,
       routes: data.routes,
       profiles: data.profiles.map(({ pid, ...p }) => ({ ...p, running: isRunning({ pid }) })),
@@ -94,9 +128,16 @@ export function openStore(base, adapter = {}) {
   }
   function commit(next, event) {
     next.rev++;
+    next.savedBy = version;
     if (event) next.events = [{ at: Date.now(), text: event }, ...next.events].slice(0, 50);
     const text = JSON.stringify(next);
     if (Buffer.byteLength(text) > MAX_CONFIG) fail('本机配置超过 16 MiB，尚未保存');
+    if (upgradePending) {
+      const snapshot = file + '.before-' + version;
+      if (!existsSync(snapshot)) atomicWrite(snapshot, previous);
+      else if (!lstatSync(snapshot).isFile()) fail('升级快照不是普通文件，请检查资料目录');
+      upgradePending = false;
+    }
     if (previous !== null) atomicWrite(file + '.prev', previous);
     atomicWrite(file, text);
     previous = text;
@@ -110,13 +151,16 @@ export function openStore(base, adapter = {}) {
     if (p.archived) fail('归档环境请先恢复');
     if (p.browserFamily && p.browserFamily !== trust?.name)
       fail('此环境之前使用 ' + p.browserFamily + '，请在设置中切回原浏览器，或复制配置创建新环境');
-    const endpoint = p.route === '' ? null : routeFor(p.route).endpoint;
+    const route = p.route ? routeFor(p.route) : null;
+    if (route) requireRoute(route, today());
+    const endpoint = route?.endpoint ?? null;
     if (data.requireExit) {
       if (!endpoint) fail('启动保护已开启，请先绑定代理线路');
       await verify(endpoint);
     } else if (endpoint) await test(endpoint);
     const dir = join(root, 'profiles', p.id);
     privateDir(dir);
+    if (route) requireRoute(route, today());
     trust?.recheck();
     const child = spawn({ browser, dir, urls: p.urls, endpoint });
     try {
@@ -193,6 +237,7 @@ export function openStore(base, adapter = {}) {
     if (op === 'check' || op === 'verify') {
       if (activeChecks >= 8) fail('正在检查的线路较多，请稍后再试');
       const route = routeFor(args.id);
+      requireRoute(route, today());
       ++activeChecks;
       try {
         const probe = await (op === 'check' ? test : verify)(route.endpoint);
@@ -202,10 +247,13 @@ export function openStore(base, adapter = {}) {
         --activeChecks;
       }
     }
-    if (op === 'focus' || op === 'close' || op === 'dismiss') {
+    if (['focus', 'close', 'dismiss', 'arrange'].includes(op)) {
       const list = idOnly(args);
       if (!browser) fail('未找到对应的浏览器，请手动操作');
-      if ((op !== 'close' && list.length !== 1) || list.length > 30)
+      if (op === 'arrange') {
+        if (list.length > 10 || !['grid', 'columns', 'rows'].includes(args.layout) || !list.every(isRunning))
+          fail('请选择 1–10 个运行中的环境和有效的排列方式');
+      } else if ((op !== 'close' && list.length !== 1) || list.length > 30)
         fail('请每次聚焦一个环境，或选择最多 30 个环境关闭');
       const results = [];
       for (const p of list) {
@@ -213,6 +261,7 @@ export function openStore(base, adapter = {}) {
           if (!isRunning(p)) fail('该环境已停止');
           const message = await operate({
             action: op,
+            ...(op === 'arrange' ? { layout: args.layout, index: results.length, count: list.length } : {}),
             pid: p.pid,
             dir: join(root, 'profiles', p.id),
             browser,
@@ -238,13 +287,14 @@ export function openStore(base, adapter = {}) {
     let message = '',
       nextBrowser = browser;
     if (op === 'previewRecovery' || op === 'recover') {
-      const plan = planRecovery(next, isRunning);
+      const direction = args.direction ?? data.history.preferred;
+      const plan = planRecovery(next, isRunning, direction);
       if (op === 'previewRecovery') return plan;
       if (plan.system && args.confirmSystem !== true) fail('请确认恢复为跟随系统网络');
-      rememberChanges(data, next, plan.changes.map((c) => c.id), !data.recovery.redo);
-      message = (data.recovery.redo ? '已重做 ' : '已撤销 ') + plan.changes.length + ' 个环境的修改';
+      rememberChanges(data, next, plan.changes.map((c) => c.id), direction);
+      message = (direction === 'redo' ? '已重做 ' : '已撤销 ') + plan.changes.length + ' 个环境的修改';
     } else if (op === 'clearRecovery') {
-      delete next.recovery;
+      next.history = loadHistory({}, [], root);
       message = '已清除本机撤销记录';
     } else if (op === 'previewConfig' || op === 'importConfig') {
       const { added, summary } = planImport(data, args.backup, root);
@@ -284,14 +334,27 @@ export function openStore(base, adapter = {}) {
       next.templates.splice(i, 1);
       message = '已删除模板，之前创建的环境不变';
     } else if (op === 'previewRoutes' || op === 'import') {
+      const meta = routeFields(args);
       const plan = planRoutes(data.routes, args);
       if (op === 'previewRoutes') return plan;
       const bad = plan.items.find((item) => item.status === 'invalid');
       if (bad) fail('第 ' + bad.line + ' 行未通过，整批未保存。' + bad.reason);
       for (const { name, endpoint, status } of plan.items)
-        if (status === 'new') next.routes.push({ id: randomUUID(), name, endpoint });
+        if (status === 'new') next.routes.push({ id: randomUUID(), name, endpoint, ...meta });
       message = '已添加 ' + plan.added + ' 条线路，跳过 ' + plan.duplicates + ' 条重复地址';
       if (!plan.added) return { ...view(), message };
+    } else if (op === 'routePolicy') {
+      if (!Array.isArray(args.ids) || !args.ids.length || args.ids.length > 100 || new Set(args.ids).size !== args.ids.length)
+        fail('每次请选择 1–100 条不同的线路');
+      const patch = Object.fromEntries(['group', 'disabled', 'expires'].filter((k) => Object.hasOwn(args, k)).map((k) => [k, args[k]]));
+      if (!Object.keys(patch).length) fail('请选择需要修改的项目');
+      const selected = new Set(args.ids);
+      if (data.profiles.some((p) => selected.has(p.route) && isRunning(p))) fail('请先关闭使用这些线路的环境');
+      for (const id of selected) {
+        const fields = routeFields({ ...routeFor(id), ...patch });
+        Object.assign(next.routes.find((r) => r.id === id), fields);
+      }
+      message = '已更新 ' + selected.size + ' 条线路';
     } else if (op === 'editRoute') {
       const route = routeFor(args.id);
       if (data.profiles.some((p) => p.route === route.id && isRunning(p)))
@@ -301,7 +364,7 @@ export function openStore(base, adapter = {}) {
         fail('该代理地址已存在，请直接使用已有线路');
       Object.assign(
         next.routes.find((r) => r.id === route.id),
-        { endpoint, name: field(args.name, '线路名称', 64) },
+        { endpoint, name: field(args.name, '线路名称', 64), ...routeFields({ ...route, ...args }) },
       );
       message = '已更新代理线路';
     } else if (op === 'dropRoute') {

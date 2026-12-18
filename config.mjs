@@ -12,6 +12,20 @@ export function field(value, name, max = 48) {
     fail(name + '需要 1–' + max + ' 个字符');
   return value.trim();
 }
+export function routeFields({ group = '未分组', expires = '', disabled = false }) {
+  if (typeof disabled !== 'boolean') fail('代理启用状态无效');
+  if (typeof expires !== 'string' || (expires && (!/^[1-9]\d{3}-\d\d-\d\d$/.test(expires) ||
+      !Number.isFinite(Date.parse(expires)) || new Date(expires).toISOString().slice(0, 10) !== expires)))
+    fail('请填写有效的代理到期日期');
+  return { group: field(group, '代理分组', 32), expires, disabled };
+}
+export function localDay(now = new Date()) {
+  return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
+}
+export function requireRoute(route, today) {
+  if (route.disabled) fail('代理已停用，请先检查线路');
+  if (route.expires && route.expires < today) fail('代理已过期，请先续期或更换线路');
+}
 export function normalizeTags(tags = []) {
   if (!Array.isArray(tags) || tags.length > 24) fail('每个环境最多 12 个标签');
   const values = new Set();
@@ -52,7 +66,8 @@ export function readSettings(raw, root) {
     fail('配置中的偏好、模板或日志格式无效');
   const seen = new Set();
   for (const item of [...raw.profiles, ...raw.routes, ...templates]) identifier(item?.id, seen);
-  const routes = raw.routes.map(({ id, name, endpoint }) => ({
+  const routes = raw.routes.map(({ id, name, endpoint, ...meta }) => ({
+    ...routeFields(meta),
     id,
     name: field(name, '线路名称', 64),
     endpoint: normalizeProxy(endpoint),
@@ -126,10 +141,11 @@ export function planRoutes(routes, { rows, text, scheme }) {
 }
 
 export function exportConfig(data) {
-  const tagged = data.profiles.some((p) => p.tags?.length);
+  const extended = data.routes.some((r) => r.disabled || r.expires || (r.group && r.group !== '未分组'));
+  const tagged = extended || data.profiles.some((p) => p.tags?.length);
   const backup = {
     format: 'orbit-config',
-    version: tagged ? 2 : 1,
+    version: extended ? 3 : tagged ? 2 : 1,
     profiles: data.profiles.map(({ name, group, route, urls, archived, tags }) => ({
       ...(tagged ? { tags: [...(tags || [])] } : {}),
       name,
@@ -138,7 +154,7 @@ export function exportConfig(data) {
       urls: [...urls],
       archived,
     })),
-    routes: data.routes.map(({ id, name, endpoint }) => ({ id, name, endpoint })),
+    routes: data.routes.map(({ id, name, endpoint, ...meta }) => ({ id, name, endpoint, ...(extended ? routeFields(meta) : {}) })),
     templates: data.templates.map(({ name, group, urls }) => ({ name, group, urls: [...urls] })),
   };
   if (Buffer.byteLength(JSON.stringify(backup)) > MAX_CONFIG)
@@ -175,7 +191,7 @@ export function planImport(data, input, root) {
   only(input, ['format', 'version', 'profiles', 'routes', 'templates']);
   if (
     input.format !== 'orbit-config' ||
-    ![1, 2].includes(input.version) ||
+    ![1, 2, 3].includes(input.version) ||
     ![input.routes, input.profiles, input.templates].every(Array.isArray)
   )
     fail('该配置备份格式或版本不受支持');
@@ -183,23 +199,30 @@ export function planImport(data, input, root) {
   const added = { routes: [], profiles: [], templates: [] };
   const ids = new Set(),
     mapping = new Map([['', '']]);
+  const byEndpoint = new Map(data.routes.map((r) => [r.endpoint, r]));
   const endpoints = new Map(data.routes.map((r) => [r.endpoint, r.id]));
   for (const r of input.routes) {
-    only(r, ['id', 'name', 'endpoint']);
+    only(r, ['id', 'name', 'endpoint', ...(input.version === 3 ? ['group', 'expires', 'disabled'] : [])]);
+    const meta = routeFields(r);
     identifier(r.id, ids);
     const name = field(r.name, '代理名称', 64),
       endpoint = normalizeProxy(r.endpoint);
     if (!endpoints.has(endpoint)) {
       const id = randomUUID();
-      added.routes.push({ id, name, endpoint });
+      added.routes.push({ id, name, endpoint, ...meta });
       endpoints.set(endpoint, id);
+    } else if (input.version === 3) {
+      const current = byEndpoint.get(endpoint);
+      if (current.disabled !== meta.disabled || current.expires !== meta.expires)
+        fail('同地址线路的停用状态或到期日不同，请先核对代理库，整批未导入');
     }
+    byEndpoint.set(endpoint, byEndpoint.get(endpoint) || meta);
     mapping.set(r.id, endpoints.get(endpoint));
   }
   const profileName = nameAllocator(data.profiles),
     templateName = nameAllocator(data.templates);
   for (const p of input.profiles) {
-    only(p, ['name', 'group', 'urls', 'route', 'archived', ...(input.version === 2 ? ['tags'] : [])]);
+    only(p, ['name', 'group', 'urls', 'route', 'archived', ...(input.version >= 2 ? ['tags'] : [])]);
     if (!mapping.has(p.route) || typeof p.archived !== 'boolean')
       fail('备份含无效的线路引用或归档状态，尚未导入');
     const fields = settings(p, root);

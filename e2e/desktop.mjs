@@ -71,13 +71,17 @@ async function waitFor(check, message) {
 async function close(ids) {
   let { results } = await api('close', { ids });
   // Only in the empty QA profiles, exercise the explicit user action for an owned popup.
-  for (const item of results.filter((r) => r.canDismiss)) {
-    const single = { ids: [item.id] };
-    const dismissed = await api('dismiss', single);
-    assert.ok(dismissed.results[0].ok, dismissed.results[0].message);
-    console.log('PASS', choice, 'requested close of the identified QA popup');
-    const retried = await api('close', single);
-    Object.assign(item, retried.results[0]);
+  for (const [index, original] of results.entries()) {
+    let item = original;
+    for (let n = 0; n < 3 && item.canDismiss; n++) {
+      const single = { ids: [item.id] };
+      const dismissed = await api('dismiss', single);
+      assert.ok(dismissed.results[0].ok, dismissed.results[0].message);
+      console.log('PASS', choice, 'requested close of the identified QA popup');
+      const retried = await api('close', single);
+      item = retried.results[0];
+      results[index] = item;
+    }
   }
   assert.ok(results.every((r) => r.ok), results.map((r) => r.message).join(', '));
   await waitFor(async () => !(await api('state')).profiles.some((p) => ids.includes(p.id) && p.running), 'Browser did not exit');
@@ -96,6 +100,20 @@ try {
   await waitFor(() => receipts.length >= 2, 'Missing initial page acknowledgement');
   assert.deepEqual(receipts.sort(), [['A', '/receipt/empty/empty', 'qa=A'], ['B', '/receipt/empty/empty', 'qa=B']]);
   console.log('PASS', choice, 'two real windows, separate routes and initial storage');
+  for (const layout of ['grid', 'rows', 'columns']) {
+    let result = await api('arrange', { ids, layout });
+    for (let n = 0; n < 3 && result.results.some((r) => r.canDismiss); n++) {
+      assert.ok(result.results.every((r) => r.ok || r.canDismiss), JSON.stringify(result.results));
+      for (const item of result.results.filter((r) => r.canDismiss)) {
+        const dismissed = await api('dismiss', { ids: [item.id] });
+        assert.ok(dismissed.results[0].ok, dismissed.results[0].message);
+        console.log('PASS', choice, 'dismissed identified QA popup before rearranging');
+      }
+      result = await api('arrange', { ids, layout });
+    }
+    assert.ok(result.results.every((r) => r.ok), JSON.stringify(result.results));
+    console.log('PASS', choice, 'verified native window bounds', layout);
+  }
   if (process.argv.includes('--interactive')) {
     console.log('Handle any browser prompts in the QA windows, then press Enter here.');
     await once(process.stdin, 'data');

@@ -1155,3 +1155,11 @@ textarea {
 .review-list li + li {
   border-top: 1px solid var(--line);
 }
+
+.route-fields {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+}
+.route-fields input { min-width: 0; }
+#primary, .filters, #batch .actions { flex-wrap: wrap; }

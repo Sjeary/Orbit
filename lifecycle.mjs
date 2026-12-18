@@ -72,7 +72,7 @@ async function command(path, args, extra = {}) {
   const { stdout } = await exec(path, args, {
     shell: false,
     windowsHide: true,
-    timeout: 8000,
+    timeout: extra.ORBIT_WINDOW_ACTION ? 20000 : 8000,
     maxBuffer: 512 * 1024,
     encoding: 'utf8',
     env: { ...process.env, ...extra },
@@ -112,6 +112,37 @@ public static class OrbitWindow {
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int mode);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left,Top,Right,Bottom; }
+  [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint param, out Rect rect, uint flags);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect rect);
+  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+  static string Arrange(IntPtr w, System.Diagnostics.Process proc) {
+    Rect area;
+    if (!SystemParametersInfo(48, 0, out area, 0)) return "denied";
+    int count = int.Parse(Environment.GetEnvironmentVariable("ORBIT_TILE_COUNT"));
+    int index = int.Parse(Environment.GetEnvironmentVariable("ORBIT_TILE_INDEX"));
+    string style = Environment.GetEnvironmentVariable("ORBIT_TILE_LAYOUT");
+    int cols = style == "columns" ? count : style == "rows" ? 1 : (int)Math.Ceiling(Math.Sqrt(count));
+    int rows = (count + cols - 1) / cols;
+    int width = (area.Right-area.Left)/cols, height = (area.Bottom-area.Top)/rows;
+    if (width < 360 || height < 240) return "small";
+    int x = area.Left + (index % cols)*width, y = area.Top + (index / cols)*height;
+    if (IsIconic(w) || IsZoomed(w)) {
+      ShowWindowAsync(w, 9);
+      for (int i = 0; i < 30 && (IsIconic(w) || IsZoomed(w)); i++) System.Threading.Thread.Sleep(25);
+    }
+    if (proc.HasExited || !Owned(w,proc.Id) || !IsWindowEnabled(w)) return "unknown";
+    if (!SetWindowPos(w, IntPtr.Zero,x,y,width,height,0x4014)) return "denied";
+    for (int i = 0; i < 35; i++) {
+      Rect r;
+      if (proc.HasExited || !Owned(w,proc.Id)) return "unknown";
+      if (GetWindowRect(w,out r) && Math.Abs(r.Left-x)<4 && Math.Abs(r.Top-y)<4 &&
+          Math.Abs(r.Right-x-width)<4 && Math.Abs(r.Bottom-y-height)<4) return "arrange";
+      System.Threading.Thread.Sleep(30);
+    }
+    return "denied";
+  }
   static bool Owned(IntPtr h, int pid) {
     uint owner;
     if (!IsWindowVisible(h) || GetWindowThreadProcessId(h, out owner) == 0 || owner != pid) return false;
@@ -157,6 +188,7 @@ public static class OrbitWindow {
       return PostMessage(popup,0x0010,IntPtr.Zero,IntPtr.Zero) ? "dismiss" : "denied";
     }
     if (action == "dismiss") return "unknown";
+    if (action == "arrange") return Arrange(w,proc);
     if (action == "close") return PostMessage(w,0x0010,IntPtr.Zero,IntPtr.Zero) ? "close" : "denied";
     if (action != "focus") return "unknown";
     if (IsIconic(w)) ShowWindowAsync(w,9);
@@ -167,7 +199,7 @@ public static class OrbitWindow {
 [OrbitWindow]::Request($proc, $info.CommandLine, $env:ORBIT_WINDOW_DIR, $env:ORBIT_WINDOW_ACTION)
 `;
 
-async function windows(record, action) {
+async function windows(record, action, request) {
   const root = process.env.SystemRoot;
   if (!root || !/^[A-Z]:\\[^:*?"<>|\x00-\x1f]+$/i.test(root) || resolve(root) !== root) return 'unknown';
   const path = join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -182,6 +214,9 @@ async function windows(record, action) {
     ORBIT_WINDOW_STARTED: String(record.started),
     ORBIT_WINDOW_DIR: record.dir,
     ORBIT_WINDOW_ACTION: action,
+    ORBIT_TILE_COUNT: String(request.count),
+    ORBIT_TILE_INDEX: String(request.index),
+    ORBIT_TILE_LAYOUT: String(request.layout),
   });
   if (/^modal:\d+$/.test(result)) {
     record.popup = { handle: result.slice(6), expires: Date.now() + 60000 };
@@ -300,9 +335,13 @@ async function x11(record, action) {
 
 export async function windowAction(request) {
   const { action, pid, dir, browser } = request ?? {};
-  if (action !== 'focus' && action !== 'close' && !(action === 'dismiss' && process.platform === 'win32'))
+  if (action === 'arrange') {
+    if (process.platform !== 'win32' || !['grid', 'rows', 'columns'].includes(request.layout) ||
+        !Number.isInteger(request.count) || !Number.isInteger(request.index) || request.count < 1 ||
+        request.count > 10 || request.index < 0 || request.index >= request.count) throw Error('窗口布局参数无效');
+  } else if (action !== 'focus' && action !== 'close' && !(action === 'dismiss' && process.platform === 'win32'))
     throw new Error('仅支持聚焦或请求关闭窗口及其弹窗');
-  const manual = action === 'focus' ? '请手动切换到目标窗口' : '请在浏览器中手动关闭目标窗口';
+  const manual = action === 'arrange' ? '请手动排列目标窗口' : action === 'focus' ? '请手动切换到目标窗口' : '请在浏览器中手动关闭目标窗口';
   const record = managed.get(pid);
   if (
     !isPid(pid) ||
@@ -317,13 +356,16 @@ export async function windowAction(request) {
   let result = 'unknown';
   try {
     if (matches(record)) {
-      if (process.platform === 'win32') result = await windows(record, action);
+      if (process.platform === 'win32') result = await windows(record, action, request);
       else if (process.platform === 'darwin') result = await mac(record, action);
       else if (process.platform === 'linux') result = await x11(record, action);
     }
-  } catch {
+  } catch (e) {
+    if (e.killed || e.code === 'ETIMEDOUT') throw new Error('系统窗口操作超时，请检查窗口状态后重试');
     throw new Error('系统窗口工具不可用或权限不足，' + manual);
   }
+  if (result === 'small') throw Error('屏幕空间不足，请减少窗口数或改为网格');
+  if (action === 'arrange' && result === action) return '已核对窗口位置和尺寸';
   if (action === 'dismiss' && result === action) return '已请求关闭弹窗，请确认后重试原操作';
   if (result === action)
     return action === 'focus'
