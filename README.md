@@ -4,6 +4,25 @@
 
 把一组常用网页、浏览器资料和网络选择保存为一个工作环境。可以并排打开「个人科研」与「课题组」并分别登录同一网站。更换代理保留资料，复制配置则创建全新的资料目录。管理端仅在本机运行，无需注册、付费订阅或 ShareGPT 服务端。
 
+## 从源码启动
+
+安装 Node.js 22.12 或更高版本，并准备好来自可信渠道的 Chrome 或 Edge。在终端运行以下命令，启动后会打开本机管理面板。
+
+```sh
+git clone https://github.com/Sjeary/Orbit.git
+cd Orbit
+npm ci --ignore-scripts
+npm start
+```
+
+当前为候选版。GitHub 的源码压缩包需要本机安装 Node.js。下方桌面版和便携包说明适用于[自行构建](docs/packaging.md)或从[正式发布页](https://github.com/Sjeary/Orbit/releases)取得的对应版本。
+
+## 开源与反馈
+
+Orbit 采用 [MIT 许可证](LICENSE)，允许使用、修改、分发和商用。分发副本或实质性部分时须保留版权和许可声明。便携包中的 Node.js 及其组件适用各自的许可，详见包内 `runtime/LICENSE.txt`。
+
+欢迎[提交问题和建议](https://github.com/Sjeary/Orbit/issues)或按[贡献指南](CONTRIBUTING.md)参与开发。报告安全问题前请先阅读[安全说明](SECURITY.md)，避免公开账号、代理信息或本机管理链接。
+
 ## Windows 桌面版
 
 双击已核对来源的 `Orbit-1.0.0-rc.4-windows-x64-Setup.exe`，确认后安装到当前用户的 `%LOCALAPPDATA%\Programs\Orbit\1.0.0-rc.4`。桌面和开始菜单将出现带版本号的快捷方式。启动时会校验应用文件与内置运行时。双击系统托盘中的 Orbit 打开面板，右键可查看各版本或退出。请先关闭工作环境，再退出托盘。安装程序和托盘程序尚无发行签名，遇到系统拦截请保留安全设置并核实文件来源。

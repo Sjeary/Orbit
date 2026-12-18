@@ -2,22 +2,18 @@
 
 项目以本机多工作环境为目标。把一次变更限制为一个可验收的行为，使用需求编号匹配测试。研发、验收、个人使用分别设置独立的 ORBIT_HOME。提交前检查暂存区，不提交浏览器资料、代理凭据、URL 令牌、个人截图和构建产物。
 
-## 从源码交付包恢复
+## 获取源码
 
-源码压缩包的 `Orbit/` 目录可以直接运行。另附的 `Orbit.bundle` 是可独立恢复的 Git 历史。若需要做版本管理，在含 bundle 的外层目录执行下列命令，选择一个尚不存在的新目录。
-
-```sh
-git clone Orbit.bundle Orbit-work
-cd Orbit-work
-git remote remove origin
-git status --short --branch
-```
-
-如尚未创建 GitHub 远端，可以用已登录的 GitHub CLI 创建私有仓库并推送本地提交。此步骤只用于首次建仓，已有仓库时改用正常克隆流程。下方命令在本地检出目录执行。脚本会核对账号、本地改动、目标名称和仓库内容，不覆盖同名仓库。
+在 GitHub 上 Fork [Sjeary/Orbit](https://github.com/Sjeary/Orbit)，将下面的 `YOUR-ACCOUNT` 替换为自己的账号。开发环境要求见 [README](README.md)。
 
 ```sh
-node scripts/publish.mjs --create-private Sjeary/Orbit
+git clone https://github.com/YOUR-ACCOUNT/Orbit.git
+cd Orbit
+git remote add upstream https://github.com/Sjeary/Orbit.git
+npm ci --ignore-scripts
 ```
+
+完成下方检查后，将开发分支推送到自己的 Fork，向 `Sjeary/Orbit` 的 `main` 分支提交 Pull Request。提交前请检查 Git 作者邮箱是否适合公开。
 
 ## 分支和评审
 
@@ -32,4 +28,4 @@ node scripts/publish.mjs --create-private Sjeary/Orbit
 - 对准备发布的提交建立与包版本精确一致的 `v<version>` 标签。推送标签会重新触发所有门槛。仅在全部通过后，流程才合并三个原生包，核对 SHA-256 和候选源码，并生成 GitHub Release **草稿**。公开发布保留人工决定。普通分支不会生成发布草稿。
 - 遇到失败先保留报告和对应提交，在新版本修复，不覆盖已发布的同名产物。升级问题按 README 备份当前资料，恢复已验证的上一版本程序和配套配置。
 
-仓库未作公开许可选择，内置 Node.js 运行时的独立许可证在便携包中。
+本项目按 [MIT 许可证](LICENSE) 开源。请确保你有权按该许可提交变更，并保留第三方版权与许可声明。便携包内置的 Node.js 运行时另附许可文件。
