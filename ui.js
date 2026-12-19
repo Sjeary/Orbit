@@ -243,12 +243,9 @@ function draw() {
     templates: state.templates.length + defaults.length,
     bin: state.profiles.length - active.length,
   };
-  const nav = Object.entries(tabs)
-    .map(
-      ([k, name]) =>
-        `${k === 'backup' ? '<hr>' : ''}<button type="button" class="${k === tab ? 'active' : ''}" data-op="tab" data-id="${k}" ${k === tab ? 'aria-current="page"' : ''}>${icon(k)}${name}${counts[k] != null ? `<span>${counts[k]}</span>` : ''}</button>`,
-    )
-    .join('');
+  const navButton = ([k, name]) =>
+    `<button type="button" class="${k === tab ? 'active' : ''}" data-op="tab" data-id="${k}" ${k === tab ? 'aria-current="page"' : ''}>${icon(k)}${name}${counts[k] != null ? `<span>${counts[k]}</span>` : ''}</button>`;
+  const nav = `<div class="nav-label">管理</div>${Object.entries(tabs).slice(0, 4).map(navButton).join('')}<hr><div class="nav-label">系统</div>${Object.entries(tabs).slice(4).map(navButton).join('')}`;
   $('nav').innerHTML = nav;
   $('browser').textContent = state.browser || '未找到浏览器';
   $('browser').className = state.browser ? '' : 'off';

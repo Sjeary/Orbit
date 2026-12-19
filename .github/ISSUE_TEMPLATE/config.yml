@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用帮助
+    url: https://github.com/Sjeary/Orbit/blob/main/SUPPORT.md
+    about: 先查看支持说明和安全边界。
+  - name: 安全问题
+    url: https://github.com/Sjeary/Orbit/security/policy
+    about: 不要在公开 issue 中提交凭据、令牌或可利用的漏洞细节。
