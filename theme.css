@@ -1163,3 +1163,121 @@ textarea {
 }
 .route-fields input { min-width: 0; }
 #primary, .filters, #batch .actions { flex-wrap: wrap; }
+
+
+/* Orbit utility layout: quiet, dense and task-first. Avoid dashboard-card styling. */
+:root {
+  --side: 196px;
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --line: #d7dbe2;
+  --blue: #edf2fb;
+  --accent: #2459b8;
+  --ink: #1d232c;
+  --dim: #68727f;
+}
+aside {
+  padding: 18px 10px 12px;
+  background: #fafbfc;
+}
+.brand {
+  font-size: 21px;
+  letter-spacing: -.2px;
+  padding: 0 9px;
+  margin-bottom: 22px;
+}
+.brand svg { width: 30px; height: 30px; }
+nav { gap: 1px; }
+nav button {
+  border-radius: 5px;
+  padding: 8px 10px;
+  gap: 9px;
+  font-size: 13px;
+}
+nav button.active { background: #e7edf7; font-weight: 650; }
+nav button .icon { width: 16px; height: 16px; }
+nav hr { margin: 10px auto; }
+.local { padding-top: 16px; }
+.local-info { padding: 9px 10px; border: 1px solid var(--line); border-radius: 5px; }
+main { padding: 27px clamp(22px, 3vw, 46px) 24px; }
+header { margin-bottom: 17px; gap: 12px; }
+h1 { font-size: 23px; font-weight: 680; letter-spacing: -.35px; }
+#intro { margin-top: 2px; }
+#primary { gap: 6px; }
+button, input, select, textarea { border-radius: 5px; }
+button { padding: 6px 10px; font-size: 13px; }
+button.primary { box-shadow: none; background: #2a61c5; border-color: #2a61c5; }
+button.primary:hover { background: #1d4d9f; }
+button.link { padding: 5px 7px; }
+#toolbar {
+  margin-bottom: 0;
+  padding: 8px 10px;
+  background: #e9edf2;
+  border: 1px solid #d4d9e1;
+  border-bottom: 0;
+  border-radius: 5px 5px 0 0;
+}
+#toolbar .link { margin-left: auto; }
+.search input { width: clamp(215px, 23vw, 310px); }
+#batch {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 0;
+  border: 1px solid #c7d4e8;
+  border-top: 0;
+  background: #f1f5fc;
+  font-size: 12px;
+}
+.panel { border-radius: 5px; box-shadow: none; }
+.table-panel { border-top-left-radius: 0; border-top-right-radius: 0; }
+table { font-size: 13px; }
+th { background: #f5f6f8; font-size: 11px; text-transform: none; }
+th, td { padding: 9px 9px; }
+td { border-top-color: #e4e7eb; }
+td strong { font-size: 13px; font-weight: 650; }
+th:last-child, td:last-child { width: 220px; }
+td .actions { gap: 0; }
+td button, td button.link { padding: 3px 6px; border-radius: 3px; }
+td button:not(.link) { padding: 4px 8px; }
+td button.link + button.link { border-left: 1px solid #e1e4e9; border-radius: 0; }
+.pill { border-radius: 3px; padding: 1px 6px; background: #f5f6f8; }
+#pager { margin-top: 9px; }
+#hint { margin: 14px 2px; font-size: 11px; }
+.callout, #offline { border-radius: 5px; margin: 10px 0; padding: 10px 12px; }
+.grid { gap: 8px; }
+.section-title { margin: 20px 0 8px; font-size: 13px; font-weight: 700; }
+.card { border-radius: 5px; padding: 14px 15px; }
+.card > .icon, .shortcuts button .icon:first-child, .empty > .icon { display: none; }
+.card p { line-height: 1.55; }
+.shortcuts { gap: 8px; margin-top: 10px; }
+.shortcuts button { border-radius: 5px; padding: 12px 14px; }
+.welcome { padding: 38px 24px; background: var(--surface); }
+.welcome h2 { font-size: 18px; }
+.orbit-art { display: none; }
+.activity { padding: 14px 15px; border-radius: 5px; }
+dialog { border-radius: 6px; }
+form { padding: 20px 22px; }
+#notice, #progress { border-radius: 4px; padding: 9px 14px; }
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #edf2ff;
+    --accent: #93b2ff;
+    --dim: #a3b3cc;
+    --line: #303f56;
+    --bg: #111b2b;
+    --surface: #19263a;
+    --blue: #233966;
+    --ok: #63dfc1;
+    --bad: #ff94a8;
+    --warn: #f6c589;
+    --pending: #392e25;
+  }
+  aside { background: #152238; }
+  #toolbar { background: #202d41; border-color: #34445d; }
+  #batch { background: #1d3154; border-color: #385887; }
+  th { background: #1d2a3d; }
+  td { border-top-color: #303f56; }
+  td button.link + button.link { border-left-color: #3a4659; }
+  .local-info { background: #111b2b; }
+}

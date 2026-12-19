@@ -352,14 +352,13 @@ function emptyView() {
 }
 
 function templateView() {
-  const render = (t, id, custom) => `<article class="card panel">
-    ${icon(custom ? 'saveTemplate' : t.symbol)}<h3>${clean(t.name)}</h3>
-    <p>${custom ? clean(t.group) + ' · ' + t.urls.length + ' 个启动页' : clean(t.info)}</p>
-    <div class="actions">${btn('template', '使用模板', '', id, 'plus')}${custom ? btn('editTemplate', '编辑', 'link', id) + btn('dropTemplate', '删除', 'link danger', id) : ''}</div></article>`;
+  const render = (t, id, custom) => `<article class="card panel template-row">
+    <div class="template-main"><strong>${clean(t.name)}</strong><span>${custom ? clean(t.group) + ' · ' + t.urls.length + ' 个启动页' : clean(t.info)}</span></div>
+    <div class="actions">${btn('template', '使用', '', id, 'plus')}${custom ? btn('editTemplate', '编辑', 'link', id) + btn('dropTemplate', '删除', 'link danger', id) : ''}</div></article>`;
   $('content').innerHTML =
-    `<h2 class="section-title">内置模板</h2><div class="grid">${defaults.map((t, i) => render(t, i, false)).join('')}</div>
+    `<h2 class="section-title">内置模板</h2><div class="template-list">${defaults.map((t, i) => render(t, i, false)).join('')}</div>
   <h2 class="section-title">我的模板</h2>
-  ${state.templates.length ? `<div class="grid">${state.templates.map((t) => render(t, t.id, true)).join('')}</div>` : `<div class="callout">${icon('saveTemplate')}<span>在工作环境列表点击书签图标，即可把分组和启动页另存为模板。</span>${btn('newTemplate', '创建模板', 'link')}</div>`}`;
+  ${state.templates.length ? `<div class="template-list">${state.templates.map((t) => render(t, t.id, true)).join('')}</div>` : `<div class="callout"><span>在工作环境列表使用“另存为模板”，这里会保留常用启动页组合。</span>${btn('newTemplate', '创建模板', 'link')}</div>`}`;
 }
 function backupView() {
   const entry = state.recovery;
