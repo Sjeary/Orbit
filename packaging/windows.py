@@ -44,6 +44,19 @@ def make_icon(path):
                      + header + bitmap)
 
 
+def record_setup(bundle, setup):
+    # Keep the original build hashes, including any Mac ZIPs in a local all-target build.
+    sums = bundle.parent / 'SHA256SUMS.txt'
+    rows = sums.read_text(encoding='ascii').splitlines()
+    require([row for row in rows if row.endswith('  ' + bundle.name)] ==
+            [f'{sha_file(bundle)}  {bundle.name}'], 'Windows ZIP checksum mismatch')
+    digest = sha_file(setup)
+    rows = [row for row in rows if not row.endswith('  ' + setup.name)]
+    rows.append(f'{digest}  {setup.name}')
+    sums.write_bytes(('\n'.join(rows) + '\n').encode('ascii'))
+    return digest
+
+
 def build():
     parser = argparse.ArgumentParser()
     parser.add_argument('--certificate', help='Windows code signing certificate SHA-1 thumbprint')
@@ -98,6 +111,7 @@ def build():
             require((root / 'previous/version').read_text() == 'previous', 'Previous version overwritten')
             require((root / 'Menu' / ('Orbit ' + version + '.lnk')).is_file(), 'Missing shortcut')
             target = root / version
+            require(sha_file(target / 'Orbit.exe') == sha_file(launcher), 'Installed launcher hash mismatch')
             for file, expected in hashes.items():
                 require(sha_file(target / file).upper() == expected, 'Installed hash mismatch')
             env = dict(os.environ, ORBIT_HOME=str(root / '资料 测试'))
@@ -117,8 +131,9 @@ def build():
             require(subprocess.run(smoke, env=env, timeout=30).returncode == 3, 'Modified app not blocked')
             print('PASS staged install, side-by-side, duplicate refusal, shortcut, tray, IPC, shutdown, confirmed recovery, tamper refusal')
         shutil.copyfile(folder / setup.name, setup)
-        shutil.copyfile(launcher, dist / (name + '-Desktop.exe'))
-        print('Signed' if args.certificate else 'Unsigned', setup.name, sha_file(setup))
+        require(sha_file(setup) == sha_file(folder / setup.name), 'Installer changed during copy')
+        digest = record_setup(bundle, setup)
+        print('Signed' if args.certificate else 'Unsigned', setup.name, digest)
 
 
 if __name__ == '__main__':
