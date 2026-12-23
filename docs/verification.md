@@ -2,6 +2,30 @@
 
 每一批结果只适用于所列提交和文件摘要。新候选版请按[交付清单与验收记录表](delivery.md)逐项留证。仅版本号相同的包不能沿用旧结果。
 
+## 1.0.0-rc.4 · 2026-12-22 太平洋时间 · PR #4 安装器首次纳入 CI
+
+[提交 a793d43](https://github.com/Sjeary/Orbit/commit/a793d4306cad781350da7c6aec3accb7de064356) 在 [PR #4](https://github.com/Sjeary/Orbit/pull/4) 的[运行 51272938339](https://github.com/Sjeary/Orbit/actions/runs/51272938339)（第 1 次尝试）完成四组自动验收和[候选文件汇总](https://github.com/Sjeary/Orbit/actions/runs/51272938339/job/158383977696)。检出的是与 `ccbe0f3` 的临时合并提交 `e0523c3`，文件树与 `a793d43` 相同。各组均通过 12 项打包测试、源码启动、性能、隔离和模拟断线检查。
+
+| 任务与日志 | Node 通过 / 跳过 / 失败 | 界面通过数 | 交付相关实测 |
+|---|---|---|---|
+| [windows-x64](https://github.com/Sjeary/Orbit/actions/runs/51272938339/job/158381861156) | 90 / 3 / 0 | 25 | ZIP 两种启动、未签名 Setup 临时安装和托盘通信 |
+| [macos-arm64](https://github.com/Sjeary/Orbit/actions/runs/51272938339/job/158381861391) | 90 / 3 / 0 | 24 | ZIP 校验、内置 Node 和启动脚本 |
+| [macos-x64](https://github.com/Sjeary/Orbit/actions/runs/51272938339/job/158381861251) | 90 / 3 / 0 | 24 | ZIP 校验、内置 Node 和启动脚本 |
+| [linux-ci](https://github.com/Sjeary/Orbit/actions/runs/51272938339/job/158381860901) | 90 / 2 / 0 | 24 | 源码回归，无发行包 |
+
+跳过项均有平台限制。Windows 跳过两项 POSIX 子进程测试及一项 Linux 窗口测试。两种 Mac 跳过 Linux 窗口测试及两项 Windows 浏览器信任测试。Linux 只跳过两项 Windows 测试。
+
+Windows 在临时目录中保留了模拟旧目录、拒绝同版本覆盖，验证了安装文件和启动器、测试菜单快捷方式、托盘退出、损坏配置恢复及篡改拒绝。汇总任务核对了以下四个文件，下载后再次核对了原始清单、ZIP 内容和 Setup 内的 Windows ZIP。
+
+```text
+1a2d212865cd331e46a3c519a187cc852ecc4de8c51d6eb129aa12181b1cb886  Orbit-1.0.0-rc.4-macos-arm64.zip
+7f32e32755a965e2f1f3b866d61ac1e2f1b01a8670492d7fe04323632fe170e9  Orbit-1.0.0-rc.4-macos-x64.zip
+c13b7b92548faeef2944b3fbb3ac740ff5a87cbfe0c010f968d7281c9294d78b  Orbit-1.0.0-rc.4-windows-x64.zip
+c185d89a56e45e099e8d3b6fccde057e760aa25068d70b2f2167b98b403d63ca  Orbit-1.0.0-rc.4-windows-x64-Setup.exe
+```
+
+这批文件来自 PR，未推送版本标签，[草稿任务](https://github.com/Sjeary/Orbit/actions/runs/51272938339/job/158384161579)跳过。真实桌面和开始菜单、授权线路、签名、公证、干净机器安装及最终文件的升级回退仍需按[清单](delivery.md)验收。后续重建请使用对应运行的新摘要。
+
 ## 1.0.0-rc.4 · 2026-12-19 UTC · 安装器接入 CI 前
 
 [提交 ccbe0f3](https://github.com/Sjeary/Orbit/commit/ccbe0f3249892e2458fae39d22b85897021396c0) 的 [main 推送运行 50427796346](https://github.com/Sjeary/Orbit/actions/runs/50427796346) 完成了四组源码检查、测试、回环启动、[界面流程](e2e.md)、隔离与断线测试及性能基准。三个目标平台还分别解压 ZIP，直接运行内置 Node，并通过随包脚本以 `--no-open` 启动。
@@ -21,7 +45,7 @@ c4dc5528096b591a767f32cf777135ff7fbf4a8aa1d84ba1b94478554ddfafd0  Orbit-1.0.0-rc
 b5d6a971c46bd7689c4f321e6636601ffc2dc0c7074f5f5938c4a408f98ed942  Orbit-1.0.0-rc.4-macos-x64.zip
 ```
 
-本轮保存了四份测试证据和三个便携包。[当时的工作流](https://github.com/Sjeary/Orbit/blob/ccbe0f3249892e2458fae39d22b85897021396c0/.github/workflows/quality.yml) 未运行 `packaging/windows.py`，[草稿任务](https://github.com/Sjeary/Orbit/actions/runs/50427796346/job/155594614693) 跳过。新增的安装器构建、安装验收和草稿附件校验须由后续运行另行取证。桌面双击、授权线路、签名和公证也需独立验收。
+本轮保存了四份测试证据和三个便携包。[当时的工作流](https://github.com/Sjeary/Orbit/blob/ccbe0f3249892e2458fae39d22b85897021396c0/.github/workflows/quality.yml) 未运行 `packaging/windows.py`，[草稿任务](https://github.com/Sjeary/Orbit/actions/runs/50427796346/job/155594614693) 跳过。该批结果只覆盖当时的便携包。桌面双击、授权线路、签名和公证也需独立验收。
 
 ## 1.0.0-rc.4 · 2026-12-18 · Windows 本地构建
 
