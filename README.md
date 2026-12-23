@@ -42,7 +42,7 @@ Orbit 是本机工具，管理端只绑定回环地址。它不会替你解决�
 - 浏览器资料、Cookie、密码和登录状态留在本机，不进入配置备份。
 - 代理地址、启动页、标签和分组以明文保存在本机配置中。
 - 代理线路必须来自你有权使用的服务。Orbit 不提供代理，也不绕过网站验证、访问控制或风控。
-- 便携包目前未签名。下载或自行构建后请核对来源、SHA-256 和包内许可。
+- CI 默认生成未签名的 Orbit 安装器、托盘程序和便携包，Mac 包未公证。使用前核对来源、SHA-256 和包内许可。遇到系统拦截请保留防护设置。
 
 完整边界见 [安全说明](SECURITY.md)，网络功能见 [代理设计](docs/proxy.md)。
 
@@ -61,16 +61,20 @@ npm start
 
 启动后管理端只在本机打开。需要使用独立 Chromium 时，请先阅读 [浏览器信任和验证说明](SECURITY.md)。
 
-### 构建便携包
+### 选择安装器或便携包
 
-构建脚本会使用锁定的 Node.js 运行时归档，并在离线模式下拒绝隐式下载：
+Windows x64 可用按用户安装的 `*-windows-x64-Setup.exe`，从带版本号的快捷方式启动托盘。使用便携 ZIP 时，请完整解压，Windows 双击 `Start-Windows.cmd`，Mac 按 Apple 芯片或 Intel 选择对应 ZIP，双击 `Start-macOS.command` 并保留终端窗口。
 
-```sh
-python packaging/build.py --target windows-x64 --offline
+安装版和便携版默认共用用户主目录的 `.orbit-workspaces`。离线升级前请关闭工作环境和管理端，完整备份资料目录并保留旧程序。详见[选包、校验、升级与恢复](docs/packaging.md)。正式分发以 [Releases](https://github.com/Sjeary/Orbit/releases) 为准。
+
+自行构建时，在 Windows x64 上使用 Python 3.11+ 和 .NET Framework 编译器依次执行下列命令。已缓存锁定的 Node.js 归档时，第一条可加 `--offline`。
+
+```powershell
+python packaging/build.py --target windows-x64
 python packaging/verify.py --target windows-x64
+python packaging/smoke.py --target windows-x64
+python packaging/windows.py
 ```
-
-三平台构建、原生启动和测试由 [GitHub Actions](https://github.com/Sjeary/Orbit/actions) 负责。源码压缩包不是已经构建好的安装程序；正式下载请以 [Releases](https://github.com/Sjeary/Orbit/releases) 为准。
 
 ## 质量门槛
 
@@ -80,10 +84,13 @@ python packaging/verify.py --target windows-x64
 npm run check
 npm test
 npm run perf
+python packaging/test_candidate.py
+python packaging/smoke.py --source
 python e2e/run.py
+python optional/isolation.py
 ```
 
-当前本机验收包含 Chrome / Edge UI 流程、资料隔离、代理失败关闭、批量启动、窗口操作、配置恢复和管理端压力测试。自动化结果不代表每种网站、代理服务或操作系统环境都已验证。
+浏览器测试需先[安装测试依赖](docs/e2e.md)。[验收清单](docs/delivery.md)区分四组自动任务、真实桌面、授权线路和发行条件。[历次验收记录](docs/verification.md)按提交和文件摘要区分，旧批次的通过结果不能沿用。
 
 ## 开源协作
 
@@ -106,7 +113,7 @@ Orbit 使用 [MIT License](LICENSE)。欢迎提交可复现的错误报告、文
 Orbit 目前仍是候选版。优先级是稳定性、可恢复性和本机数据边界，而不是快速堆叠网站自动化功能。后续会先完善：
 
 - 更完整的 Windows / macOS 桌面手工验收记录
-- 安装包签名、公证和可复核的 Release 流程
+- Windows 签名、macOS 签名和公证及最终文件的干净机器验证
 - 更多代理类型的兼容性测试，而不是默认假设所有服务都相同
 - 更清楚的错误恢复指引和可导出的脱敏诊断信息
 
